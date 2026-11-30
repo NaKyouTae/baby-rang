@@ -343,10 +343,12 @@ export default function RootLayout({
             style={{ height: 'var(--app-h, 100dvh)' }}
           >
             <div id="app-scroll-container" className="relative w-full h-full overflow-y-auto overscroll-contain">
-              {/* 상태바 영역 배경 — 스크롤 시 콘텐츠가 상태바에 겹치지 않도록 */}
+              {/* 상태바 영역 배경 — 스크롤 시 콘텐츠가 상태바에 겹치지 않도록.
+                  흐림(backdrop-blur)은 쓰지 않는다. iOS 는 아래 홈 방 캔버스가 바뀔 때마다 흐림을 다시 계산해
+                  켜 두기만 해도 폰이 뜨거워진다(안드로이드 WebView 는 이 띠 높이가 보통 0 이라 영향이 없었다). */}
               <div
                 aria-hidden
-                className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white/80 backdrop-blur-md z-[100] pointer-events-none"
+                className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white/90 z-[100] pointer-events-none"
                 style={{ height: 'var(--safe-area-top)' }}
               />
               <SplashProvider>
