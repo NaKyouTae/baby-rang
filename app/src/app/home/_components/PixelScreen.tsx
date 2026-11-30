@@ -111,10 +111,11 @@ const CARRY_GAP_FAST = [5_000, 15_000, 25_000] as const;
 
 /**
  * 렌더 루프 간격. 화면 주사율(60~120Hz)대로 매번 그리면 켜 두기만 해도 폰이 뜨거워진다.
- * 아기 동작은 1초에 6~12장이고 몸은 픽셀 한 칸씩 움직여 30번이면 눈에 차이가 없다. 손가락이 닿아 있을 때만 주사율대로 그린다.
+ * 아기 그림은 1초에 6~12장(대부분 8장)이라 평소에는 1초 8번만 그린다. 손가락이 닿아 있을 때만 주사율대로 그린다.
+ * iOS Safari 는 캔버스가 바뀔 때마다 다시 칠하는 비용이 커서, 1초 15번 남짓 그리던 때도 켜 두면 폰이 뜨거워졌다.
  * 평소에는 requestAnimationFrame 대신 타이머로 돈다 — rAF 를 걸어 두기만 해도 화면이 최고 주사율로 계속 갱신된다(특히 iOS).
  */
-const FRAME_MS = 1000 / 30;
+const FRAME_MS = 1000 / 8;
 /** 바뀐 게 없어도 이 간격으로는 다시 그린다 — 창밖 시간대처럼 알림 없이 바뀌는 것을 놓치지 않게 */
 const IDLE_REDRAW_MS = 1000;
 
@@ -682,8 +683,8 @@ export default function PixelScreen(props: Props) {
 
     const loop = (now: number) => {
       schedule();
-      // 탭 전환 등으로 프레임이 크게 벌어져도 순간이동하지 않게 묶는다
-      const dt = Math.min(0.05, (now - prev) / 1000);
+      // 탭 전환 등으로 프레임이 크게 벌어져도 순간이동하지 않게 묶는다(평소 간격 FRAME_MS 보다는 넉넉하게)
+      const dt = Math.min(0.2, (now - prev) / 1000);
       prev = now;
 
       syncWorld(now);
