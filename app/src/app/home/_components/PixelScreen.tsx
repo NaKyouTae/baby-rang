@@ -1125,8 +1125,9 @@ export default function PixelScreen(props: Props) {
             onPointerCancel={handlePointerCancel}
             aria-label={`${kids.map((k) => k.name).join(', ')}의 방`}
             className="absolute inset-0 w-full h-full"
-            // 이게 없으면 브라우저가 보간해서 픽셀 아트가 뭉개진다
-            style={{ imageRendering: 'pixelated', touchAction: 'manipulation' }}
+            // 이게 없으면 브라우저가 보간해서 픽셀 아트가 뭉개진다.
+            // 캔버스를 따로 레이어로 뗀다 — iOS Safari 는 캔버스가 바뀔 때마다 위에 얹힌 버튼·카드까지 같은 레이어로 다시 칠해 폰이 뜨거워졌다.
+            style={{ imageRendering: 'pixelated', touchAction: 'manipulation', willChange: 'transform', transform: 'translateZ(0)' }}
           />
           {selected && (
             <TransformControls
