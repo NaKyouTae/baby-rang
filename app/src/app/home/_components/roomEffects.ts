@@ -108,6 +108,11 @@ export class Dust {
     this.puffs.push({ x: x + side * (2 + Math.random() * 2), y: y + 1, born: now, dx: side * 0.004 });
   }
 
+  /** 아직 사라지지 않은 먼지가 있는가 — 있으면 방을 다시 그려야 한다 */
+  get active() {
+    return this.puffs.length > 0;
+  }
+
   draw(ctx: CanvasRenderingContext2D, now: number) {
     this.puffs = this.puffs.filter((p) => now - p.born < PUFF_MS);
     for (const p of this.puffs) {

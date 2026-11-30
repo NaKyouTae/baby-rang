@@ -12,7 +12,18 @@ import {
   VIEW_ROWS,
   viewScaleFor,
 } from './tiles';
-import { getSpriteAt, getWindowSpriteAt, hOf, imageOf, isSide, nextTurn, preloadSprites, wOf, type Placement } from './placements';
+import {
+  getSpriteAt,
+  getWindowSpriteAt,
+  hOf,
+  imageOf,
+  isSide,
+  nextTurn,
+  preloadSprites,
+  spriteVersion,
+  wOf,
+  type Placement,
+} from './placements';
 import { phaseAtHour, type WindowSky } from './windowSky';
 import { layout, type Layout } from './scene';
 import { affordancesOf } from './affordances';
@@ -97,6 +108,14 @@ const NOVEL_MS = 30 * 60 * 1000;
  */
 const CARRY_GAP = [2 * 60_000, 3 * 60_000, 5 * 60_000] as const;
 const CARRY_GAP_FAST = [5_000, 15_000, 25_000] as const;
+
+/**
+ * 렌더 루프 간격. 화면 주사율(60~120Hz)대로 매번 그리면 켜 두기만 해도 폰이 뜨거워진다.
+ * 아기 동작은 1초에 6~12장이고 몸은 픽셀 한 칸씩 움직여 30번이면 눈에 차이가 없다. 손가락이 닿아 있을 때만 주사율대로 그린다.
+ */
+const FRAME_MS = 1000 / 30;
+/** 바뀐 게 없어도 이 간격으로는 다시 그린다 — 창밖 시간대처럼 알림 없이 바뀌는 것을 놓치지 않게 */
+const IDLE_REDRAW_MS = 1000;
 
 /** 엄마 그림 — 자세마다 한 번 구워 둔다 */
 const momCache = new Map<string, HTMLCanvasElement>();
@@ -562,7 +581,57 @@ export default function PixelScreen(props: Props) {
     let raf = 0;
     let prev = performance.now();
 
+    // 손가락이 닿아 있는 동안(가구·아기 끌기)은 주사율대로 그려 손을 바로 따라가게 한다
+    const touching = new Set<number>();
+    const onTouchStart = (e: PointerEvent) => touching.add(e.pointerId);
+    const onTouchEnd = (e: PointerEvent) => touching.delete(e.pointerId);
+    canvas.addEventListener('pointerdown', onTouchStart);
+    canvas.addEventListener('pointerup', onTouchEnd);
+    canvas.addEventListener('pointercancel', onTouchEnd);
+
+    /**
+     * 지난번에 그린 장면과 같은가. 아기 그림·자리, 배치, 고른 가구 등이 그대로면 다시 그리지 않는다.
+     * 그림(캔버스)은 문자열로 못 바꿔 객체마다 번호를 붙여 비교한다.
+     */
+    const ids = new WeakMap<object, number>();
+    let nextId = 0;
+    const idOf = (o: object | null | undefined) => {
+      if (!o) return 0;
+      let id = ids.get(o);
+      if (id == null) ids.set(o, (id = ++nextId));
+      return id;
+    };
+    let lastTick = 0;
+    let lastDraw = 0;
+    let lastScene = '';
+    /** 가구가 흐려지거나 돌아오는 중인가 — 끝날 때까지는 계속 그린다 */
+    let fading = false;
+    const sceneKey = (now: number) => {
+      const parts: (string | number | boolean | null)[] = [
+        idOf(placementsRef.current),
+        idOf(slotsRef.current),
+        idOf(windowSkyRef.current),
+        spriteVersion,
+        editingRef.current,
+        selectedRef.current,
+        dragIdRef.current,
+      ];
+      for (const b of babies) {
+        const s = actorSprite(b);
+        parts.push(idOf(s.img), s.left, s.top, s.flip);
+      }
+      for (const { prop } of props.values()) parts.push(prop.x, prop.y, prop.flip, prop.roll);
+      // 창문 하늘은 150ms 마다 구름·비가 움직인다
+      if (placementsRef.current.some((p) => p.category === 'WINDOW' || p.dynamicSlot === 'WEATHER')) {
+        parts.push(Math.floor(now / 150));
+      }
+      return parts.join('|');
+    };
+
     const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      if (!touching.size && now - lastTick < FRAME_MS - 2) return;
+      lastTick = now;
       // 탭 전환 등으로 프레임이 크게 벌어져도 순간이동하지 않게 묶는다
       const dt = Math.min(0.05, (now - prev) / 1000);
       prev = now;
@@ -588,6 +657,15 @@ export default function PixelScreen(props: Props) {
 
       // 캔버스는 아기 해상도(RES)만큼 촘촘하다. 좌표는 전부 방 픽셀로 쓰고 여기서 한 번 키운다.
       // 방·가구는 칸마다 RES×RES 로 그대로 커지고, 아기 그림만 그 격자를 다 쓴다.
+      // 그대로인 장면은 건너뛴다(아기가 자는 동안 등). 엄마·하트·먼지가 움직이는 동안은 계속 그린다.
+      const scene = sceneKey(now);
+      const busy = fading || carries.size > 0 || hearts.length > 0 || dust.active;
+      if (!busy && scene === lastScene && now - lastDraw < IDLE_REDRAW_MS) return;
+      lastScene = scene;
+      const drawDt = Math.min(0.1, (now - lastDraw) / 1000);
+      lastDraw = now;
+      fading = false;
+
       ctx.setTransform(RES, 0, 0, RES, 0, 0);
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, L.w, L.h);
@@ -687,8 +765,11 @@ export default function PixelScreen(props: Props) {
         const covers =
           p.category !== 'RUG' && bodies.some((o) => o.spot !== p.id && base > o.depth && overlap(rect, o));
         const alpha0 = fade.get(p.id) ?? 1;
-        const alpha = alpha0 + ((covers ? 0.45 : 1) - alpha0) * Math.min(1, dt * 8);
+        const target = covers ? 0.45 : 1;
+        // 그리기를 건너뛴 사이 흐른 시간만큼 따라간다(그리는 간격이 일정하지 않다)
+        const alpha = alpha0 + (target - alpha0) * Math.min(1, drawDt * 8);
         fade.set(p.id, alpha);
+        if (Math.abs(target - alpha) > 0.01) fading = true;
         furniture.push({
           id: p.id,
           base: p.category === 'RUG' ? -Infinity : base,
@@ -830,13 +911,14 @@ export default function PixelScreen(props: Props) {
         ctx.fillRect(hx - 1, hy + 4, 3, 1);
         ctx.globalAlpha = 1;
       }
-
-      raf = requestAnimationFrame(loop);
     };
 
     raf = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(raf);
+      canvas.removeEventListener('pointerdown', onTouchStart);
+      canvas.removeEventListener('pointerup', onTouchEnd);
+      canvas.removeEventListener('pointercancel', onTouchEnd);
       // 옮기던 중에 방이 다시 만들어지면(화면 크기·아이 목록이 바뀌면) 그 자리에 내려놓는다
       for (const c of carries.values()) if (c.actor.held) dropActor(c.actor, performance.now(), world);
     };

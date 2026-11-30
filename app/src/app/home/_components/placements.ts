@@ -134,6 +134,8 @@ export function nextTurn(p: Faced & Pick<Placement, 'flipX'>): Pick<Placement, '
  */
 const cache = new Map<string, HTMLImageElement>();
 const pending = new Set<string>();
+/** 그림을 새로 받을 때마다 1씩 오른다. 렌더 루프가 이 값이 바뀌면 방을 다시 그린다. */
+export let spriteVersion = 0;
 
 export function getSprite(url: string): HTMLImageElement | null {
   return cache.get(url) ?? null;
@@ -154,6 +156,7 @@ export function preloadSprites(urls: (string | null)[], onLoaded?: () => void) {
       .decode()
       .then(() => {
         cache.set(url, img);
+        spriteVersion++;
         onLoaded?.();
       })
       .catch(() => {
