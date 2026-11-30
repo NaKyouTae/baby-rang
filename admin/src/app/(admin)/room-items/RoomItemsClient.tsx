@@ -19,6 +19,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/PageHeader";
 import RoomItemPreview from "./RoomItemPreview";
+import { analyzeSprite } from "./isoPreview";
 
 export type RoomItem = {
   id: string;
@@ -32,12 +33,23 @@ export type RoomItem = {
   affordances?: string[];
   dynamicSlot: string | null;
   imageUrl: string | null;
-  /** 옆모습(오른쪽을 보는 모습). 있으면 앱 꾸미기에서 정면 ↔ 옆으로 돌려 놓을 수 있다. */
+  /**
+   * 오른쪽을 보는 그림. 방이 쿼터뷰라 imageUrl(왼쪽)과 이 그림 두 방향만 쓴다 —
+   * 있으면 앱 꾸미기에서 왼쪽 ↔ 오른쪽으로 돌려 놓을 수 있다. 예전 뒷모습(backImageUrl)은 더 쓰지 않는다.
+   */
   sideImageUrl?: string | null;
   sideTileW?: number | null;
   sideTileH?: number | null;
-  /** 뒷모습(벽 쪽을 보는 모습). 있으면 앱 꾸미기에서 뒤로 돌려 놓을 수 있다. 칸 수는 정면과 같다. */
-  backImageUrl?: string | null;
+  /**
+   * 쿼터뷰 도트 그림(하보 방식) — 그림 1픽셀 = 방 1픽셀로 앱이 그대로 찍는다.
+   * footW·footD 는 바닥 가구가 차지하는 쿼터뷰 칸, anchorX·anchorY 는 그림 안의 기준점(픽셀).
+   * 그림은 scripts/iso-art 처럼 2:1 로 그리고, 가로·세로를 16 의 배수로 맞춘다(칸 수 = 픽셀 ÷ 16).
+   */
+  pixelArt?: boolean;
+  footW?: number | null;
+  footD?: number | null;
+  anchorX?: number | null;
+  anchorY?: number | null;
   priceCoins: number;
   isActive: boolean;
 };
@@ -60,6 +72,18 @@ const SURFACE: Record<string, string> = {
   FLOOR: "바닥",
   WALL: "벽",
   ON_TOP: "가구 위",
+};
+
+/** 분류마다 정해진 생성 위치. 분류를 고르면 이 값으로 맞춘다(관리자가 따로 고르지 않는다). */
+const SURFACE_OF: Record<string, string> = {
+  BED: "FLOOR",
+  FURNITURE: "FLOOR",
+  RUG: "FLOOR",
+  TOY: "FLOOR",
+  WINDOW: "WALL",
+  WALLPAPER: "WALL",
+  FLOORING: "FLOOR",
+  DECOR: "FLOOR",
 };
 
 /** 쓰임새 — 홈 아기가 방에 놓인 아이템에 맞춰 행동을 고르는 데 쓴다 */
@@ -113,10 +137,11 @@ const empty = {
   dynamicSlot: "",
   imageUrl: "",
   sideImageUrl: "",
-  /** 0 이면 정하지 않음 — 앱이 정면 칸 수를 가로·세로 바꿔 쓴다 */
+  /** 0 이면 정하지 않음 — 앱이 왼쪽 칸 수를 그대로 쓴다 */
   sideTileW: 0,
   sideTileH: 0,
-  backImageUrl: "",
+  /** 새로 올리는 그림은 모두 도트 그림이다. 예전 그림(false)은 앱에 보이지 않는다 — 도트 그림을 올리면 true 가 된다. */
+  pixelArt: true,
   priceCoins: 0,
   isActive: true,
 };
@@ -136,8 +161,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
 
   // 스프라이트 PNG 업로드. 배너와 같은 저장소(Supabase Storage)를 쓰고
   // 돌려받은 주소를 imageUrl 에 넣는다 — 바이너리는 DB 에 넣지 않는다.
-  // view 가 side·back 이면 옆모습·뒷모습 그림으로 올린다(스프라이트 키는 정면 그림으로만 정한다)
-  const uploadSprite = async (file: File, view: "front" | "side" | "back" = "front") => {
+  // view 가 right 면 오른쪽 그림으로 올린다(스프라이트 키는 왼쪽 그림으로만 정한다)
+  const uploadSprite = async (file: File, view: "left" | "right" = "left") => {
     setUploading(true);
     try {
       const fd = new FormData();
@@ -145,16 +170,24 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
       const res = await fetch("/api/room-items/upload", { method: "POST", body: fd });
       if (!res.ok) throw new Error("upload failed");
       const data = await res.json();
-      if (view !== "front") {
-        setForm((prev) => ({ ...prev, [view === "side" ? "sideImageUrl" : "backImageUrl"]: data.url }));
+      if (view === "right") {
+        setForm((prev) => ({ ...prev, sideImageUrl: data.url }));
         return;
       }
       const derived = keyFromFileName(file.name);
+      // 칸 수는 그림 크기로 정해진다(저장할 때 기준점·발자국과 함께 다시 읽는다)
+      const local = URL.createObjectURL(file);
+      const geo = await analyzeSprite(local, form.surface);
+      URL.revokeObjectURL(local);
       setForm((prev) => ({
         ...prev,
         imageUrl: data.url,
+        pixelArt: true,
+        ...(geo && { tileW: geo.tileW, tileH: geo.tileH }),
         // 키는 등록 시점에만 정한다. 수정 중에 바뀌면 이미 배치된 방이 그림을 못 찾는다.
         spriteKey: editing ? prev.spriteKey : derived || prev.spriteKey || fallbackKey(prev.category),
+        // 이름이 비어 있으면 파일 이름으로 채운다(회색 벽지.png → 회색 벽지) — 따로 입력하지 않아도 되게
+        name: prev.name || file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim(),
       }));
     } catch {
       alert("업로드에 실패했습니다.");
@@ -177,7 +210,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
       spriteKey: item.spriteKey,
       name: item.name,
       category: item.category,
-      surface: item.surface,
+      // 예전에 분류와 다른 위치로 저장된 것도 열면 분류에 맞춘다(저장하면 고쳐진다)
+      surface: SURFACE_OF[item.category] ?? item.surface,
       tileW: item.tileW,
       tileH: item.tileH,
       affordances: item.affordances ?? [],
@@ -186,7 +220,7 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
       sideImageUrl: item.sideImageUrl ?? "",
       sideTileW: item.sideTileW ?? 0,
       sideTileH: item.sideTileH ?? 0,
-      backImageUrl: item.backImageUrl ?? "",
+      pixelArt: item.pixelArt ?? false,
       priceCoins: item.priceCoins,
       isActive: item.isActive,
     });
@@ -202,13 +236,23 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
   const save = async () => {
     setBusy(true);
     try {
+      // 칸 수·기준점·발자국은 그림에서 읽는다(분류·붙는 면을 바꿨을 수도 있어 저장할 때마다)
+      const surfaceFill = form.category === "WALLPAPER" || form.category === "FLOORING";
+      const geo = form.pixelArt && form.imageUrl && !surfaceFill ? await analyzeSprite(form.imageUrl, form.surface) : null;
       const body = {
         ...form,
         dynamicSlot: form.dynamicSlot || null,
         sideImageUrl: form.sideImageUrl || null,
         sideTileW: form.sideImageUrl && form.sideTileW > 0 ? form.sideTileW : null,
         sideTileH: form.sideImageUrl && form.sideTileH > 0 ? form.sideTileH : null,
-        backImageUrl: form.backImageUrl || null,
+        ...(geo && {
+          tileW: geo.tileW,
+          tileH: geo.tileH,
+          anchorX: geo.anchorX,
+          anchorY: geo.anchorY,
+          footW: geo.footW,
+          footD: geo.footD,
+        }),
         // 그림 없이 등록하면(코드로 그리는 가구) 키를 만들어 준다
         spriteKey: form.spriteKey || fallbackKey(form.category),
       };
@@ -310,6 +354,7 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
   const visible = activeFilter === ALL ? initial : initial.filter((i) => i.category === activeFilter);
 
   const dialogOpen = creating || !!editing;
+  const surfaceFill = form.category === "WALLPAPER" || form.category === "FLOORING";
 
   return (
     <div>
@@ -414,9 +459,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                 <div className="flex gap-1" aria-label="방향별 그림">
                   {(
                     [
-                      ["앞", item.imageUrl],
-                      ["옆", item.sideImageUrl],
-                      ["뒤", item.backImageUrl],
+                      ["왼쪽", item.imageUrl],
+                      ["오른쪽", item.sideImageUrl],
                     ] as const
                   ).map(([label, url]) => (
                     <Badge
@@ -453,9 +497,11 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
               {/* 모바일 3열에서는 칸이 좁아 키는 숨긴다(수정 창에서 볼 수 있다) */}
               <p className="hidden sm:block text-[11px] text-muted-foreground/80 truncate font-mono">
                 {item.spriteKey} · {item.tileW}×{item.tileH}칸
-                {item.sideImageUrl && ` · 옆 ${item.sideTileW ?? item.tileH}×${item.sideTileH ?? item.tileW}칸`}
-                {item.backImageUrl && " · 뒤"}
+                {item.sideImageUrl && ` · 오른쪽 ${item.sideTileW ?? item.tileW}×${item.sideTileH ?? item.tileH}칸`}
               </p>
+              {!item.pixelArt && (
+                <p className="text-[11px] text-destructive">예전 그림 · 앱에 안 보임(도트 그림으로 교체 필요)</p>
+              )}
               {/* 모바일은 아이콘만 보인다 */}
               <div className="mt-auto flex gap-1 pt-1 sm:gap-1.5">
                 <Button
@@ -521,10 +567,10 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
               <RoomItemPreview
                 category={actionItem.category}
                 surface={actionItem.surface}
-                tileW={actionItem.tileW}
-                tileH={actionItem.tileH}
                 imageUrl={actionItem.imageUrl ?? ""}
+                sideImageUrl={actionItem.sideImageUrl ?? ""}
                 affordances={actionDraft}
+                pixelArt={actionItem.pixelArt ?? false}
               />
             </div>
           )}
@@ -541,77 +587,58 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
 
       <Dialog open={dialogOpen} onOpenChange={(v) => !v && close()}>
         {/* 본문만 스크롤하고 머리·버튼은 고정한다. 폼이 길어 저장하려고 끝까지 내리지 않게. */}
-        <DialogContent className="max-h-[90vh] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:max-w-3xl">
-          <DialogHeader className="px-6 pt-6 pb-4">
-            <DialogTitle>{editing ? "아이템 수정" : "새 아이템"}</DialogTitle>
-            <DialogDescription>
-              칸 수는 픽셀이 아니라 타일 기준입니다. 저장된 방이 기기마다 달라지지 않도록
-              좌표는 전부 타일로 다룹니다.
+        <DialogContent className="max-h-[94vh] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:max-w-[980px]">
+          <DialogHeader className="border-b px-5 pt-4 pb-3">
+            <DialogTitle>{editing ? form.name || "아이템 수정" : "새 아이템"}</DialogTitle>
+            {/* 한눈에 — 분류 · 생성 위치 · 가격 · 스프라이트 키 */}
+            <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>{CATEGORY[form.category] ?? form.category}</span>
+              <span aria-hidden>·</span>
+              <span>{SURFACE[form.surface] ?? form.surface}에 놓임</span>
+              <span aria-hidden>·</span>
+              <span>{form.priceCoins > 0 ? `${form.priceCoins}코인` : "무료"}</span>
+              {form.spriteKey && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span className="font-mono">{form.spriteKey}</span>
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
 
-          {/* 넓은 화면은 왼쪽 폼만 스크롤하고 오른쪽 미리보기는 고정한다. 좁은 화면은 미리보기를 위에 두고 함께 스크롤한다. */}
-          <div className="min-h-0 overflow-y-auto px-6 sm:flex sm:overflow-hidden">
-            <div className="flex flex-col gap-4 sm:min-h-0 sm:flex-1 sm:flex-row sm:gap-6">
-              <div className="min-w-0 space-y-4 pb-6 sm:flex-1 sm:overflow-y-auto sm:pt-1 sm:pr-1">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label>그림 · 칸 수</Label>
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        id="isActive"
-                        checked={form.isActive}
-                        onCheckedChange={(v: boolean) => set("isActive", v)}
-                      />
-                      <Label htmlFor="isActive">노출</Label>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-3">
-                    <ViewSlot
-                      label="정면"
-                      url={form.imageUrl}
-                      empty="코드 생성"
-                      uploading={uploading}
-                      onUpload={(f) => uploadSprite(f)}
-                      onClear={() => set("imageUrl", "")}
-                      w={form.tileW}
-                      h={form.tileH}
-                      onW={(v) => set("tileW", v)}
-                      onH={(v) => set("tileH", v)}
-                    />
-                    <ViewSlot
-                      label="옆 (오른쪽)"
-                      url={form.sideImageUrl}
-                      empty="없음"
-                      uploading={uploading}
-                      onUpload={(f) => uploadSprite(f, "side")}
-                      onClear={() => set("sideImageUrl", "")}
-                      // 0 이면 비워 두고, 정면 칸 수를 가로·세로 바꾼 값을 흐리게 보여 준다
-                      w={form.sideTileW || ""}
-                      h={form.sideTileH || ""}
-                      placeholderW={form.tileH}
-                      placeholderH={form.tileW}
-                      // 비우면 0 — 정면 칸 수를 가로·세로 바꿔 쓴다
-                      allowEmpty
-                      onW={(v) => set("sideTileW", v)}
-                      onH={(v) => set("sideTileH", v)}
-                    />
-                    <ViewSlot
-                      label="뒤"
-                      url={form.backImageUrl}
-                      empty="없음"
-                      uploading={uploading}
-                      onUpload={(f) => uploadSprite(f, "back")}
-                      onClear={() => set("backImageUrl", "")}
-                    />
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    한 칸은 16px 입니다.
-                  </p>
-                </div>
+          {/*
+            한 화면에 다 보이게 세 칸으로 둔다(스크롤 없이) — 고르는 값은 모두 뱃지 한 번 누르기.
+              왼쪽   앱 미리보기 — 고치는 대로 아기 방에서 어떻게 보이는지 바로 본다
+              가운데 분류 · 그림
+              오른쪽 이름·가격 · 아기 쓰임새 · 실시간 그림
+            좁은 화면(노트북 세로가 짧은 창 등)에서만 본문이 스크롤된다.
+          */}
+          <div className="min-h-0 overflow-y-auto lg:grid lg:grid-cols-[280px_340px_minmax(0,1fr)] lg:grid-rows-[auto_1fr]">
+            <aside className="space-y-2 border-b bg-muted/30 px-5 py-4 lg:row-span-2 lg:border-r lg:border-b-0">
+              <RoomItemPreview
+                category={form.category}
+                surface={form.surface}
+                imageUrl={form.imageUrl}
+                sideImageUrl={form.sideImageUrl}
+                affordances={affordances}
+                pixelArt={form.pixelArt}
+              />
+            </aside>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-2">
+            {/* 분류·정보는 같은 줄(높이가 맞는다), 그 아래 그림 · 쓰임새 */}
+              <Section className="border-b lg:border-r" title="분류" aside={`생성 위치 · ${SURFACE[form.surface] ?? form.surface}`}>
+                <ChipGroup
+                  label="분류"
+                  cols={4}
+                  options={CATEGORY}
+                  isOn={(v) => form.category === v}
+                  onPick={(v) => setForm((prev) => ({ ...prev, category: v, surface: SURFACE_OF[v] }))}
+                />
+              </Section>
+
+              <Section className="border-b" title="정보">
+                <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
+                  <div className="space-y-1.5">
                     <Label htmlFor="name">이름</Label>
                     <Input
                       id="name"
@@ -620,59 +647,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                       placeholder="아기침대"
                     />
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="spriteKey">스프라이트 키</Label>
-                    <Input
-                      id="spriteKey"
-                      value={form.spriteKey}
-                      readOnly
-                      placeholder="이미지를 올리면 자동으로 채워집니다"
-                      className="font-mono bg-muted text-muted-foreground"
-                    />
-                  </div>
-                </div>
-                {!editing && (
-                  <p className="-mt-2 text-[11px] text-muted-foreground">
-                    올린 파일 이름에서 자동으로 만들어집니다. (crib_wood.png → crib_wood) 파일 이름이 한글이면 알아볼 수 없는 키가 생기니 영문으로 지어주세요.
-                  </p>
-                )}
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-2">
-                    <Label htmlFor="category">분류</Label>
-                    <select
-                      id="category"
-                      value={form.category}
-                      onChange={(e) => set("category", e.target.value)}
-                      className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                    >
-                      {Object.entries(CATEGORY).map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="surface">생성 위치</Label>
-                    <select
-                      id="surface"
-                      value={form.surface}
-                      onChange={(e) => set("surface", e.target.value)}
-                      className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                    >
-                      {Object.entries(SURFACE).map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-2">
-                    <Label htmlFor="priceCoins">가격(코인) · 0이면 무료</Label>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="priceCoins">가격(코인)</Label>
                     <Input
                       id="priceCoins"
                       type="number"
@@ -681,79 +657,103 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                       onChange={(e) => set("priceCoins", Math.max(0, Number(e.target.value) || 0))}
                     />
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="dynamicSlot">실시간 슬롯</Label>
-                    <select
-                      id="dynamicSlot"
-                      value={form.dynamicSlot}
-                      onChange={(e) => set("dynamicSlot", e.target.value)}
-                      className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                    >
-                      <option value="">없음</option>
-                      {Object.entries(DYNAMIC).map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
-              </div>
-              {/* 오른쪽 열 — 아기 쓰임새를 고르면 바로 아래 미리보기에서 아기가 어떻게 쓰는지 본다 */}
-              <div className="order-first space-y-4 pt-1 sm:order-none sm:w-[240px] sm:shrink-0 sm:overflow-y-auto sm:pb-6">
-                <div className="space-y-2">
-                  <Label>아기 쓰임새</Label>
-                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="아기 쓰임새">
-                    {Object.entries(AFFORDANCE).map(([v, label]) => {
-                      const on = affordances.includes(v);
-                      return (
-                        <Button
-                          key={v}
-                          type="button"
-                          size="sm"
-                          variant={on ? "default" : "outline"}
-                          onClick={() =>
-                            set(
-                              "affordances",
-                              on ? affordances.filter((a) => a !== v) : [...affordances, v],
-                            )
-                          }
-                        >
-                          {label}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                  {affordances.length === 0 && (
-                    <p className="text-[11px] text-muted-foreground">
-                      {DEFAULT_AFFORDANCE[form.category]
-                        ? `비워 두면 분류에 따라 '${DEFAULT_AFFORDANCE[form.category].map((a) => AFFORDANCE[a]).join("·")}'(으)로 씁니다.`
-                        : "비워 두면 아기가 쓰지 않는 장식으로 둡니다."}
-                    </p>
+              </Section>
+
+              <Section
+                className="border-b lg:border-r lg:border-b-0"
+                title="그림"
+                aside={surfaceFill ? "벽·바닥에 무늬로 깔립니다" : "오른쪽을 비우면 왼쪽 그림을 뒤집어 씁니다"}
+              >
+                <div className={`grid gap-3 ${surfaceFill ? "grid-cols-[140px]" : "grid-cols-[140px_140px]"}`}>
+                  <ViewSlot
+                    label={surfaceFill ? "무늬" : "왼쪽을 보는 그림"}
+                    url={form.imageUrl}
+                    empty="그림 올리기"
+                    uploading={uploading}
+                    onUpload={(f) => uploadSprite(f)}
+                    onClear={() => set("imageUrl", "")}
+                    w={form.tileW}
+                    h={form.tileH}
+                    onW={(v) => set("tileW", v)}
+                    onH={(v) => set("tileH", v)}
+                  />
+                  {/* 벽지·바닥재는 방향이 없어 그림 하나만 받는다 */}
+                  {!surfaceFill && (
+                    <ViewSlot
+                      label="오른쪽을 보는 그림"
+                      url={form.sideImageUrl}
+                      empty="선택 · 비워도 됨"
+                      uploading={uploading}
+                      onUpload={(f) => uploadSprite(f, "right")}
+                      onClear={() => set("sideImageUrl", "")}
+                      // 0 이면 비워 두고, 왼쪽 칸 수를 흐리게 보여 준다
+                      w={form.sideTileW || ""}
+                      h={form.sideTileH || ""}
+                      placeholderW={form.tileW}
+                      placeholderH={form.tileH}
+                      // 비우면 0 — 왼쪽 칸 수를 그대로 쓴다
+                      allowEmpty
+                      onW={(v) => set("sideTileW", v)}
+                      onH={(v) => set("sideTileH", v)}
+                    />
                   )}
                 </div>
-                <RoomItemPreview
-                  category={form.category}
-                  surface={form.surface}
-                  tileW={form.tileW}
-                  tileH={form.tileH}
-                  imageUrl={form.imageUrl}
-                  sideImageUrl={form.sideImageUrl}
-                  sideTileW={form.sideTileW}
-                  sideTileH={form.sideTileH}
-                  backImageUrl={form.backImageUrl}
-                  affordances={affordances}
+                <p className="text-[11px] text-muted-foreground">
+                  칸 수·기준점은 그림을 올리면 자동으로 정해집니다.
+                  {!editing && " 스프라이트 키는 파일 이름에서 만들어져요(crib_wood.png → crib_wood) — 영문 파일 이름으로 올려 주세요."}
+                </p>
+                {!form.pixelArt && (
+                  <p className="rounded-md border border-destructive/40 p-3 text-[12px] text-destructive">
+                    예전 방식 그림이라 앱에 보이지 않습니다. 도트 그림을 다시 올리면 놓여 있던 방에도 그대로 나타납니다.
+                  </p>
+                )}
+              </Section>
+
+            <div className="min-w-0 divide-y">
+
+              {/* 쓰임새를 고르면 왼쪽 미리보기에서 아기가 어떻게 쓰는지 바로 본다 */}
+              <Section title="아기 쓰임새" aside="여러 개 고를 수 있어요">
+                <ChipGroup
+                  label="아기 쓰임새"
+                  multi
+                  options={AFFORDANCE}
+                  isOn={(v) => affordances.includes(v)}
+                  onPick={(v) =>
+                    set(
+                      "affordances",
+                      affordances.includes(v) ? affordances.filter((a) => a !== v) : [...affordances, v],
+                    )
+                  }
                 />
-              </div>
+                {affordances.length === 0 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {DEFAULT_AFFORDANCE[form.category]
+                      ? `비워 두면 분류에 따라 '${DEFAULT_AFFORDANCE[form.category].map((a) => AFFORDANCE[a]).join("·")}'(으)로 씁니다.`
+                      : "비워 두면 아기가 쓰지 않는 장식으로 둡니다."}
+                  </p>
+                )}
+              </Section>
+
+              <Section title="실시간 그림" aside="그림 일부를 지금 데이터로 바꿔 그립니다">
+                <ChipGroup
+                  label="실시간 그림"
+                  options={{ "": "없음", ...DYNAMIC }}
+                  isOn={(v) => form.dynamicSlot === v}
+                  onPick={(v) => set("dynamicSlot", v)}
+                />
+              </Section>
             </div>
           </div>
 
-          <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2 border-t px-6 py-4 sm:space-x-0">
-            {!form.name && (
-              <p className="mr-auto text-[11px] text-muted-foreground">
-                이름을 입력해야 저장할 수 있습니다.
-              </p>
-            )}
+          <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2 border-t px-5 py-3 sm:space-x-0">
+            <div className="mr-auto flex items-center gap-2">
+              <Switch id="isActive" checked={form.isActive} onCheckedChange={(v: boolean) => set("isActive", v)} />
+              <Label htmlFor="isActive" className="text-sm">
+                {form.isActive ? "앱에 노출" : "숨김"}
+              </Label>
+              {!form.name && <span className="ml-2 text-[11px] text-muted-foreground">이름을 입력해야 저장할 수 있습니다.</span>}
+            </div>
             <Button variant="outline" onClick={close} disabled={busy}>
               취소
             </Button>
@@ -767,9 +767,76 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
   );
 }
 
+/** 수정 창의 한 구역 — 제목(오른쪽에 짧은 안내)과 내용 */
+function Section({
+  title,
+  aside,
+  className = "",
+  children,
+}: {
+  title: string;
+  aside?: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className={`min-w-0 space-y-2.5 px-5 py-4 ${className}`}>
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {aside && <span className="text-right text-[11px] text-muted-foreground">{aside}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** 누르는 뱃지 묶음 — 하나만(분류·실시간 그림) 또는 여러 개(쓰임새) 고른다 */
+function ChipGroup({
+  label,
+  options,
+  isOn,
+  onPick,
+  multi = false,
+  cols,
+}: {
+  label: string;
+  options: Record<string, string>;
+  isOn: (value: string) => boolean;
+  onPick: (value: string) => void;
+  multi?: boolean;
+  /** 칸을 나눠 고르게 늘어놓는다(분류 — 4개씩 두 줄). 없으면 내용 길이대로 흘린다. */
+  cols?: number;
+}) {
+  return (
+    <div
+      className={cols ? "grid gap-1.5" : "flex flex-wrap gap-1.5"}
+      style={cols ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } : undefined}
+      role={multi ? "group" : "radiogroup"}
+      aria-label={label}
+    >
+      {Object.entries(options).map(([v, text]) => {
+        const on = isOn(v);
+        return (
+          <button
+            key={v || "none"}
+            type="button"
+            role={multi ? "checkbox" : "radio"}
+            aria-checked={on}
+            onClick={() => onPick(v)}
+            className={`rounded-full font-medium ring-1 transition-colors h-8 text-xs ${cols ? "px-1" : "px-3.5"} ${
+              on ? "bg-primary text-primary-foreground ring-primary" : "bg-background text-foreground ring-border hover:bg-muted"
+            }`}
+          >
+            {text}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
- * 아이템 한 방향(정면·옆·뒤)의 그림과 칸 수. 사각형을 누르면 PNG 를 올리고, 아래에 가로·세로 칸을 둔다.
- * onW·onH 가 없으면 칸 수 입력 대신 '정면과 동일'을 보여 준다(뒷모습은 정면과 칸 수가 같다).
+ * 아이템 한 방향(왼쪽·오른쪽)의 그림과 칸 수. 사각형을 누르면 PNG 를 올리고, 아래에 가로·세로 칸을 둔다.
  */
 function ViewSlot({
   label,
@@ -792,14 +859,14 @@ function ViewSlot({
   uploading: boolean;
   onUpload: (file: File) => void;
   onClear: () => void;
-  w?: number | "";
-  h?: number | "";
+  w: number | "";
+  h: number | "";
   placeholderW?: number;
   placeholderH?: number;
   /** 비워 둘 수 있는 칸(비우면 0 을 넘긴다). 아니면 비운 채 나가면 원래 값으로 돌아간다. */
   allowEmpty?: boolean;
-  onW?: (v: number) => void;
-  onH?: (v: number) => void;
+  onW: (v: number) => void;
+  onH: (v: number) => void;
 }) {
   return (
     <div className="min-w-0 space-y-1.5">
@@ -841,28 +908,25 @@ function ViewSlot({
           </button>
         )}
       </div>
-      {!onW || !onH ? (
-        // 칸 수를 따로 두지 않는 방향(뒷모습) — 입력 대신 안내만
-        <p className="flex h-8 items-center justify-center text-xs text-muted-foreground">칸 수 정면과 동일</p>
-      ) : (
-        <div className="grid grid-cols-2 gap-1.5">
-          <TileInput
-            value={w}
-            placeholder={placeholderW}
-            allowEmpty={allowEmpty}
-            onChange={onW}
-            aria-label={`${label} 가로 칸`}
-          />
-          <TileInput
-            value={h}
-            placeholder={placeholderH}
-            allowEmpty={allowEmpty}
-            onChange={onH}
-            aria-label={`${label} 세로 칸`}
-          />
-        </div>
-      )}
-      {onW && onH && <p className="text-center text-[10px] text-muted-foreground">가로 × 세로 칸</p>}
+      {/* 칸 수는 그림을 올리면 자동으로 채워진다 — 그림 칸 폭에 맞춰 작게 둔다 */}
+      <div className="flex w-full items-center gap-1">
+        <TileInput
+          value={w}
+          placeholder={placeholderW}
+          allowEmpty={allowEmpty}
+          onChange={onW}
+          aria-label={`${label} 가로 칸`}
+        />
+        <span className="text-[10px] text-muted-foreground">×</span>
+        <TileInput
+          value={h}
+          placeholder={placeholderH}
+          allowEmpty={allowEmpty}
+          onChange={onH}
+          aria-label={`${label} 세로 칸`}
+        />
+      </div>
+      <p className="text-center text-[10px] text-muted-foreground">가로 × 세로 칸</p>
     </div>
   );
 }
@@ -911,7 +975,7 @@ function TileInput({
         if (!text && !allowEmpty) setText(value ? String(value) : "");
       }}
       aria-label={ariaLabel}
-      className="h-8 px-2 text-center text-sm"
+      className="h-6 min-w-0 flex-1 px-1 text-center text-xs"
     />
   );
 }
