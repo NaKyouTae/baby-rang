@@ -679,6 +679,15 @@ model RoomItem {
   sideTileH    Int?
   // 뒷모습(벽 쪽을 보는 모습). 있으면 꾸미기에서 뒤로 돌려 놓을 수 있다. 칸 수는 정면과 같다.
   backImageUrl String?
+  // 쿼터뷰 도트 그림(하보 방식) — 그림 1픽셀이 방 1픽셀이다. 앱이 늘리거나 기울이지 않고 그대로 찍는다.
+  // 벽지·바닥재는 이 그림을 무늬 한 장으로 벽·바닥에 1:1 로 깐다.
+  pixelArt     Boolean @default(false)
+  // 바닥 가구가 차지하는 쿼터뷰 칸(가로 = 오른쪽 벽 방향, 세로 = 왼쪽 벽 방향). pixelArt 일 때만 쓴다.
+  footW        Int?
+  footD        Int?
+  // 그림 안의 기준점(픽셀). 바닥 가구는 발자국 앞 꼭짓점, 벽에 거는 것은 벽에 닿는 아랫변 가운데에 맞춘다.
+  anchorX      Int?
+  anchorY      Int?
   // 0 이면 무료, 0 보다 크면 코인으로 산다. 획득 방법을 따로 두지 않는다.
   priceCoins  Int              @default(0)
   sortOrder   Int              @default(0)

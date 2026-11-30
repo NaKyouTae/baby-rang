@@ -9,10 +9,10 @@ import { ChildrenService } from '../children/children.service';
 import { RealtimeService } from '../realtime/realtime.service';
 
 /**
- * 방(12칸) 좌우 밖으로 받는 칸 수. 앱이 방을 줄여 보여 주면(VIEW_ZOOM) 화면 끝까지 방 밖 여백이 생기고
- * 거기에도 가구를 놓을 수 있다. 앱 tiles.ts 의 PLACE_MARGIN_X 와 같은 값이다.
+ * 방(12칸) 좌우 밖으로 받는 칸 수. 쿼터뷰 방은 칸 좌표 −6 ~ 18 을 차지하고 끝에 붙인 가구 그림은 조금 더 나간다.
+ * 앱 tiles.ts 의 PLACE_MARGIN_X 와 같은 값이다.
  */
-const PLACE_MARGIN_X = 6;
+const PLACE_MARGIN_X = 10;
 /** 가로 타일 하한·상한. 방 왼쪽 끝이 0 이라 왼쪽 밖은 음수다. */
 const MIN_TILE_X = -PLACE_MARGIN_X;
 const MAX_TILE_X = 12 + PLACE_MARGIN_X;
@@ -131,10 +131,11 @@ export class RoomsService {
           `'${item.name}' 의 크기는 1~${MAX_SCALE}배만 고를 수 있습니다.`,
         );
       }
-      // 좌표는 반 칸(0.5) 단위까지만 받는다 — 8px 단위로 붙어야 픽셀이 반으로 쪼개지지 않는다
-      if (!Number.isInteger(p.tileX * 2) || !Number.isInteger(p.tileY * 2)) {
+      // 좌표는 1px(1/16칸) 단위까지만 받는다 — 픽셀이 쪼개지지 않게.
+      // 쿼터뷰 방의 격자(칸 가로 20px)는 반 칸(8px)과 맞지 않아 1px 단위로 떨어진다.
+      if (!Number.isInteger(p.tileX * 16) || !Number.isInteger(p.tileY * 16)) {
         throw new BadRequestException(
-          `'${item.name}' 의 자리는 반 칸 단위여야 합니다.`,
+          `'${item.name}' 의 자리는 1px 단위여야 합니다.`,
         );
       }
       const side = p.facing === 'SIDE';

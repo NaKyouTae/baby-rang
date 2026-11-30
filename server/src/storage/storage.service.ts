@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
@@ -16,12 +16,10 @@ import sharp from 'sharp';
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 
 /**
- * 방 꾸미기 스프라이트의 최대 변 길이(px).
- * 캔버스에서는 한 칸이 16px 이고 가장 큰 가구도 수십 px 이다. 꾸미기 시트 썸네일(50px)을
- * 3배 밀도 화면에서 보는 경우까지 넉넉히 잡아도 256 이면 충분하다.
- * 원본(1000px 이상, 장당 1MB 안팎)을 그대로 쓰면 홈 진입 때 벽지·바닥이 늦게 뜬다.
+ * 방 꾸미기 스프라이트의 최대 변 길이(px). 꾸미기 그림은 모두 도트 그림(바닥 한 칸 32×16)이라
+ * 가장 큰 가구·벽지도 수백 px 안이다. 이보다 크면 AI 원본처럼 아직 도트로 정리하지 않은 그림이다.
  */
-const SPRITE_MAX_PX = 256;
+const SPRITE_MAX_PX = 512;
 
 @Injectable()
 export class StorageService {
@@ -50,7 +48,7 @@ export class StorageService {
   }
 
   /**
-   * 방 꾸미기 스프라이트 업로드. 화면에 맞는 크기로 줄이고 WebP 로 바꿔 올린다.
+   * 방 꾸미기 스프라이트 업로드. 도트 그림이라 줄이지 않고 무손실 WebP 로만 바꿔 올린다.
    * 투명 배경을 유지해야 해서 JPEG 는 쓰지 않는다.
    */
   async uploadSprite(buffer: Buffer, folder: string): Promise<string> {
@@ -93,13 +91,18 @@ export class StorageService {
   }
 }
 
-/** 긴 변을 SPRITE_MAX_PX 이하로 줄인다. 이미 작으면 키우지 않는다. */
-export function optimizeSprite(buffer: Buffer): Promise<Buffer> {
-  return sharp(buffer)
-    .resize(SPRITE_MAX_PX, SPRITE_MAX_PX, {
-      fit: 'inside',
-      withoutEnlargement: true,
-    })
-    .webp({ quality: 90, alphaQuality: 100 })
-    .toBuffer();
+/**
+ * 도트 그림을 무손실 WebP 로 바꾼다. 크기는 그대로 둔다.
+ * 손실 압축(quality 90)이나 축소는 도트 경계를 번지게 해 색이 수천 개로 늘어난다(8색 그림 → 2,430색).
+ * 너무 큰 그림은 받지 않는다 — 줄여서 맞추면 도트가 뭉개지니 정리한 도트 그림을 다시 올리게 한다.
+ */
+export async function optimizeSprite(buffer: Buffer): Promise<Buffer> {
+  const img = sharp(buffer);
+  const { width = 0, height = 0 } = await img.metadata();
+  if (Math.max(width, height) > SPRITE_MAX_PX) {
+    throw new BadRequestException(
+      `그림이 너무 큽니다(${width}×${height}). 도트 그림은 긴 변 ${SPRITE_MAX_PX}px 이하여야 합니다 — AI 원본이면 도트로 정리한 뒤 올려 주세요.`,
+    );
+  }
+  return img.webp({ lossless: true }).toBuffer();
 }

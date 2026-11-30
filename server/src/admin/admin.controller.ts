@@ -837,6 +837,11 @@ export class AdminController {
         sideTileW: body.sideTileW ?? null,
         sideTileH: body.sideTileH ?? null,
         backImageUrl: body.backImageUrl || null,
+        pixelArt: body.pixelArt ?? false,
+        footW: body.footW ?? null,
+        footD: body.footD ?? null,
+        anchorX: body.anchorX ?? null,
+        anchorY: body.anchorY ?? null,
         priceCoins: body.priceCoins ?? 0,
         sortOrder: body.sortOrder ?? 0,
         isActive: body.isActive ?? true,
@@ -872,6 +877,11 @@ export class AdminController {
         ...(body.backImageUrl !== undefined && {
           backImageUrl: body.backImageUrl || null,
         }),
+        ...(body.pixelArt !== undefined && { pixelArt: !!body.pixelArt }),
+        ...(body.footW !== undefined && { footW: body.footW }),
+        ...(body.footD !== undefined && { footD: body.footD }),
+        ...(body.anchorX !== undefined && { anchorX: body.anchorX }),
+        ...(body.anchorY !== undefined && { anchorY: body.anchorY }),
         ...(body.priceCoins !== undefined && {
           priceCoins: body.priceCoins ?? 0,
         }),
