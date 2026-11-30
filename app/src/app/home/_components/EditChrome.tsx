@@ -3,12 +3,16 @@
 import { useState } from 'react';
 import { CATEGORY_TABS, type CategoryTabId } from './scene';
 import Loading from '@/components/Loading';
+import { GemIcon } from './icons';
 
 /**
  * 꾸미기 모드 UI.
  *
+ * 왼쪽 위에는 가진 보석을 보여 준다. 누르면 보석함으로 간다(꾸미던 방은 그대로 남는다).
  * 오른쪽 위 닫기(X)는 저장하지 않고 나가기, 그 아래 저장 버튼이 방 배치를 반영한다.
+ * 저장 아래 초기화 버튼은 가구·벽지·바닥을 모두 걷어 빈 방으로 만든다(저장해야 남는다).
  * 저장 아래 접기 버튼을 누르면 닫기·저장·펼치기만 남기고 나머지(분류 탭·아이템 시트)를 숨겨 방을 넓게 본다.
+ * 아직 사지 않은 유료 아이템을 놓으면 아래에 복구하기·구매하기가 뜬다. 구매하기는 모아서 한 번에 사고 방까지 저장한다.
  */
 
 const BOX = 'bg-[#FDFDFE] border border-[#121212] rounded-[4px]';
@@ -22,9 +26,30 @@ interface Props {
   onPickTab: (tab: CategoryTabId) => void;
   /** 접을 때 — 열려 있는 아이템 시트를 닫는다 */
   onCollapse: () => void;
+  /** 놓았지만 아직 사지 않은 유료 아이템 값의 합. 0 이면 하단 구매 줄을 띄우지 않는다. */
+  totalPrice: number;
+  /** 편집을 시작할 때의 방으로 되돌린다 */
+  onRestore: () => void;
+  /** 빈 방으로 만든다(확인은 부르는 쪽에서 받는다) */
+  onReset: () => void;
+  /** 가진 보석 */
+  coins: number;
+  onOpenGems: () => void;
 }
 
-export default function EditChrome({ onClose, onSave, saving, activeTab, onPickTab, onCollapse }: Props) {
+export default function EditChrome({
+  onClose,
+  onSave,
+  saving,
+  activeTab,
+  onPickTab,
+  onCollapse,
+  totalPrice,
+  onRestore,
+  onReset,
+  coins,
+  onOpenGems,
+}: Props) {
   // 꾸미기 모드에 들어올 때마다 펼친 상태로 시작한다(이 컴포넌트는 꾸미기 중에만 그려진다)
   const [collapsed, setCollapsed] = useState(false);
   const toggle = () => {
@@ -33,6 +58,18 @@ export default function EditChrome({ onClose, onSave, saving, activeTab, onPickT
   };
   return (
     <div className="absolute inset-0 pointer-events-none">
+      <button
+        type="button"
+        onClick={onOpenGems}
+        disabled={saving}
+        aria-label={`보석 ${coins}개, 보석함 열기`}
+        className={`${BOX} absolute left-[20px] h-[50px] px-[14px] flex gap-[4px] items-center pointer-events-auto active:translate-y-px disabled:opacity-60`}
+        style={{ top: 'calc(var(--safe-area-top) + 20px)' }}
+      >
+        <GemIcon size={20} />
+        <span className="text-[#121212] text-[14px] leading-[1.4] tabular-nums">{coins}</span>
+      </button>
+
       <button
         type="button"
         onClick={onClose}
@@ -62,6 +99,16 @@ export default function EditChrome({ onClose, onSave, saving, activeTab, onPickT
 
         <button
           type="button"
+          onClick={onReset}
+          disabled={saving}
+          aria-label="방 초기화하기"
+          className={`${BOX} w-full h-[40px] flex items-center justify-center text-[#121212] text-[16px] leading-[1.4] active:translate-y-px disabled:opacity-60`}
+        >
+          초기화
+        </button>
+
+        <button
+          type="button"
           onClick={toggle}
           aria-expanded={!collapsed}
           aria-label={collapsed ? '꾸미기 메뉴 펼치기' : '꾸미기 메뉴 접기'}
@@ -85,6 +132,39 @@ export default function EditChrome({ onClose, onSave, saving, activeTab, onPickT
           );
         })}
       </div>
+
+      {totalPrice > 0 && (
+        <div
+          className="absolute left-[20px] right-[20px] flex gap-[10px] pointer-events-auto"
+          style={{ bottom: 'calc(var(--bottom-nav-space) + 20px)' }}
+        >
+          <button
+            type="button"
+            onClick={onRestore}
+            disabled={saving}
+            className="flex-1 min-w-0 h-[52px] rounded-[4px] border border-[#121212] bg-[#EEF0F1] text-[#121212] text-[16px] leading-none active:translate-y-px disabled:opacity-60"
+          >
+            복구하기
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={saving}
+            aria-label={`보석 ${totalPrice}개로 구매하기`}
+            className="flex-1 min-w-0 h-[52px] flex items-center justify-center gap-[4px] rounded-[4px] border border-[#121212] bg-[#3078C9] text-[#FDFDFE] text-[16px] leading-none active:translate-y-px disabled:opacity-60"
+          >
+            {saving ? (
+              <Loading size={18} label="구매 중" />
+            ) : (
+              <>
+                <GemIcon size={20} />
+                <span className="tabular-nums">{totalPrice}</span>
+                <span className="ml-[4px]">구매하기</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

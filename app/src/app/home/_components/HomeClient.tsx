@@ -27,7 +27,7 @@ import {
   type Placement,
   type ServerPlacement,
 } from './placements';
-import { ROOM_W_TILES, VIEW_MARGIN_TILES, WALL_SHIFT, WALL_TILES } from './tiles';
+import { ROOM_W_TILES, TILE, VIEW_MARGIN_TILES, WALL_SHIFT, WALL_TILES } from './tiles';
 import RoomChrome, {
   ACTION_LABEL,
   DEFAULT_MENU,
@@ -203,6 +203,74 @@ function persistRoom(placements: Placement[], slots: Slots) {
 }
 
 /**
+ * 보석이 모자라 충전하러 갈 때 꾸미던 방을 잠시 맡겨 두는 곳.
+ * 웹 결제(토스)는 다른 화면으로 갔다가 /home?gems=1 로 새로 들어오므로, 맡겨 두지 않으면 꾸민 게 사라진다.
+ * 돌아오면 편집 모드로 다시 열어 바로 구매할 수 있게 한다. 오래된 것은 버린다 — 한참 뒤 홈에 왔는데 편집 모드가 뜨면 이상하다.
+ */
+const EDIT_DRAFT_KEY = 'babyrang.home.editDraft';
+const EDIT_DRAFT_TTL_MS = 30 * 60 * 1000;
+
+type EditSnapshot = { placements: Placement[]; slots: Slots };
+type EditDraft = EditSnapshot & { childId: string; snapshot: EditSnapshot; at: number };
+
+function stashEditDraft(draft: EditDraft) {
+  try {
+    sessionStorage.setItem(EDIT_DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    /* 못 맡겨도 앱 결제는 화면을 떠나지 않아 그대로 남는다 */
+  }
+}
+
+/** 맡겨 둔 방을 꺼낸다. 한 번 꺼내면 지운다. */
+function takeEditDraft(childId: string): EditDraft | null {
+  try {
+    const raw = sessionStorage.getItem(EDIT_DRAFT_KEY);
+    sessionStorage.removeItem(EDIT_DRAFT_KEY);
+    const draft = raw ? (JSON.parse(raw) as EditDraft) : null;
+    if (!draft || draft.childId !== childId || Date.now() - draft.at > EDIT_DRAFT_TTL_MS) return null;
+    return draft;
+  } catch {
+    return null;
+  }
+}
+
+function clearEditDraft() {
+  try {
+    sessionStorage.removeItem(EDIT_DRAFT_KEY);
+  } catch {
+    /* 무시 */
+  }
+}
+
+/**
+ * 꾸민 방에서 새로 사야 하는 아이템. 서버 저장 검사(assertOwnsPaidItems)와 같은 기준이다 —
+ * 편집 전보다 개수가 늘어난 유료 아이템 중 가족이 아직 안 가진 것. 같은 가구를 여러 개 놓아도 한 번만 산다.
+ * 편집 전부터 있던 것은 그 사이 유료가 됐어도 그대로 둔다.
+ */
+function itemsToBuy(
+  draft: EditSnapshot,
+  before: EditSnapshot | null,
+  catalog: Map<string, RoomItem>,
+  owned: Set<string>,
+): RoomItem[] {
+  const count = (room: EditSnapshot | null) => {
+    const m = new Map<string, number>();
+    if (!room) return m;
+    const ids = [
+      ...room.placements.map((p) => p.itemId),
+      ...[room.slots.wallpaper?.id, room.slots.flooring?.id].filter((id): id is string => !!id),
+    ];
+    for (const id of ids) m.set(id, (m.get(id) ?? 0) + 1);
+    return m;
+  };
+  const was = count(before);
+  return [...count(draft)]
+    .filter(([id, n]) => n > (was.get(id) ?? 0))
+    .map(([id]) => catalog.get(id))
+    .filter((item): item is RoomItem => !!item && item.priceCoins > 0 && !owned.has(item.id));
+}
+
+/**
  * 브라우저에 저장된 배치의 좌표 기준. 6 부터 벽이 11칸이다(그 전 배치는 WALL_SHIFT 만큼 내려 옮긴다).
  * 2·3·4·5 는 잠깐 로컬에서만 쓴 벽 15·12·11·9칸(5·2·1칸 내림, 1칸 올림) — 그 차이만큼 옮긴다.
  */
@@ -331,6 +399,11 @@ export default function HomeClient() {
   // 서버의 방 버전. 공동 양육자가 먼저 바꿨으면 저장이 거절된다.
   const [version, setVersion] = useState(0);
   const [saving, setSaving] = useState(false);
+  // 꾸미기 카탈로그(가격 확인용). 편집에 들어갈 때와 탭을 열 때, 구매 직전에 새로 받는다.
+  const [catalog, setCatalog] = useState<Map<string, RoomItem>>(() => new Map());
+  const applyCatalog = useCallback((list: RoomItem[] | null) => {
+    if (list?.length) setCatalog(new Map(list.map((i) => [i.id, i])));
+  }, []);
 
 
   // 미리보기 구성은 주소에서 읽는다. 서버 렌더와 어긋나지 않게 마운트 뒤에 바꾼다.
@@ -483,6 +556,7 @@ export default function HomeClient() {
               tileH: item.tileH,
               affordances: item.affordances,
               dynamicSlot: item.dynamicSlot ?? null,
+              surface: item.surface ?? null,
               sideImageUrl: item.sideImageUrl ?? null,
               sideTileW: item.sideTileW ?? null,
               sideTileH: item.sideTileH ?? null,
@@ -545,11 +619,23 @@ export default function HomeClient() {
   useEffect(() => {
     if (!childId) return;
     let alive = true;
-    void loadRoom(childId, () => alive);
+    void loadRoom(childId, () => alive).then(() => {
+      if (!alive) return;
+      // 충전하러 갔다 돌아왔으면(토스 결제) 꾸미던 방으로 편집 모드를 다시 연다
+      const draft = takeEditDraft(childId);
+      if (!draft) return;
+      setPlacements(draft.placements);
+      setSlots(draft.slots);
+      setEditSnapshot(draft.snapshot);
+      setSheetCategory(null);
+      setEditing(true);
+      loadRoomItems().then(applyCatalog);
+      void refreshRoomItems().then(applyCatalog);
+    });
     return () => {
       alive = false;
     };
-  }, [childId, loadRoom]);
+  }, [childId, loadRoom, applyCatalog]);
 
   // 보유 목록과 재화 잔액. 결제한 충전분도 서버가 여기서 메워 준다.
   const loadInventory = useCallback(async (id: string) => {
@@ -583,28 +669,6 @@ export default function HomeClient() {
     const qs = params.toString();
     history.replaceState({}, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
   }, []);
-
-  const handlePurchase = useCallback(
-    async (item: RoomItem) => {
-      if (!childId) {
-        alert('로그인 후 구매할 수 있습니다.');
-        return false;
-      }
-      const res = await fetch(
-        `/api/rooms/purchase/${item.id}?childId=${encodeURIComponent(childId)}`,
-        { method: 'POST' },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        alert(data.message || '구매에 실패했습니다.');
-        return false;
-      }
-      setOwnedItemIds(data.ownedItemIds ?? []);
-      setCoins(data.coins ?? 0);
-      return true;
-    },
-    [childId],
-  );
 
   // 보석함은 꾸미기 시트(z-70)보다 아래에 그려진다. 겹쳐 두면 시트에 가리므로
   // 여는 동안만 시트를 접고, 닫을 때 원래 보던 화면으로 되돌린다.
@@ -814,24 +878,27 @@ export default function HomeClient() {
   // 꾸미기 버튼 — 편집 모드로 들어간다. 저장은 X 를 누를 때 한 번에 한다.
   // 카탈로그와 이미지를 미리 받아 둬서 분류 탭을 눌렀을 때 바로 뜨게 한다.
   // 편집 모드에 들어갈 때의 방. 저장하지 않고 나가면 이걸로 되돌린다.
-  const editSnapshotRef = useRef<{ placements: Placement[]; slots: Slots } | null>(null);
+  const [editSnapshot, setEditSnapshot] = useState<EditSnapshot | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  // 보석이 모자랄 때 띄우는 안내. 얼마나 모자란지 담는다.
+  const [shortage, setShortage] = useState<{ total: number; coins: number } | null>(null);
   // 꾸미기는 로그인해야 한다. 데모 방을 꾸며도 저장할 곳이 없다.
   const handleDecorate = useCallback(() => {
     if (!isAuthenticated) return goLogin();
-    loadRoomItems();
-    editSnapshotRef.current = { placements, slots };
+    loadRoomItems().then(applyCatalog);
+    setEditSnapshot({ placements, slots });
     setSheetCategory(null);
     setEditing(true);
-  }, [isAuthenticated, goLogin, placements, slots]);
+  }, [isAuthenticated, goLogin, placements, slots, applyCatalog]);
 
   const discardEdit = useCallback(() => {
-    const snap = editSnapshotRef.current;
-    if (snap) {
-      setPlacements(snap.placements);
-      setSlots(snap.slots);
+    if (editSnapshot) {
+      setPlacements(editSnapshot.placements);
+      setSlots(editSnapshot.slots);
     }
-    editSnapshotRef.current = null;
+    setEditSnapshot(null);
+    clearEditDraft();
     // 편집하는 사이 다른 기기가 저장한 방이 있으면 이제 그린다.
     const pending = pendingRoomRef.current;
     pendingRoomRef.current = null;
@@ -839,75 +906,146 @@ export default function HomeClient() {
     setConfirmDiscard(false);
     setDecorating(false);
     setEditing(false);
-  }, [applyRoom]);
+  }, [editSnapshot, applyRoom]);
+
+  // 복구하기 — 편집을 시작할 때의 방으로 되돌린다. 편집 모드는 그대로다.
+  const handleRestoreEdit = useCallback(() => {
+    if (!editSnapshot) return;
+    setPlacements(editSnapshot.placements);
+    setSlots(editSnapshot.slots);
+    setDecorating(false);
+    setFocusPlacementId(null);
+  }, [editSnapshot]);
+
+  // 초기화 — 가구를 모두 치우고 벽지·바닥도 빈 방으로 돌린다. 편집 모드는 그대로라 저장해야 남는다.
+  const handleResetEdit = useCallback(() => {
+    setPlacements([]);
+    setSlots(EMPTY_SLOTS);
+    setDecorating(false);
+    setFocusPlacementId(null);
+    setConfirmReset(false);
+  }, []);
 
   // X — 저장은 저장하기 버튼으로만 한다. 바꾼 게 있으면 버릴지 먼저 묻는다.
   const handleExitEdit = useCallback(() => {
-    const snap = editSnapshotRef.current;
     const changed =
-      !snap || snap.placements !== placements || snap.slots !== slots;
+      !editSnapshot || editSnapshot.placements !== placements || editSnapshot.slots !== slots;
     if (changed) setConfirmDiscard(true);
     else discardEdit();
-  }, [placements, slots, discardEdit]);
+  }, [editSnapshot, placements, slots, discardEdit]);
 
 
   // 저장 — 방 전체를 한 번에 덮어쓴다. 가구 하나씩 보내면 겹침 검사를 매번 전체로
   // 다시 해야 하고, 공동 양육자가 동시에 편집할 때 깨진다.
-  const handleSaveEdit = useCallback(async () => {
-    // 저장 버튼을 연달아 눌러 같은 내용을 두 번 보내는 걸 막는다
-    if (saving) return;
+  const saveRoom = useCallback(async () => {
     if (!childId) {
       // 데모(비로그인)는 브라우저 저장만 쓴다
       persistRoom(placements, slots);
-      editSnapshotRef.current = null;
+      setEditSnapshot(null);
       setDecorating(false);
       setEditing(false);
       return;
     }
+    const res = await fetch(`/api/rooms/${childId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...realtimeHeaders() },
+      body: JSON.stringify({
+        version,
+        wallpaperItemId: slots.wallpaper?.id ?? null,
+        flooringItemId: slots.flooring?.id ?? null,
+        // 배열 순서가 곧 겹침 순서다. 다시 불러올 때 이 순서로 정렬한다.
+        placements: placements.map((p, i) => ({
+          itemId: p.itemId,
+          // 서버는 1px(1/16칸) 단위만 받는다. 예전 화면에서 옮긴 소수 좌표가 남아 있어도 저장되게 반올림한다.
+          tileX: Math.round(p.tileX * TILE) / TILE,
+          tileY: Math.round(p.tileY * TILE) / TILE,
+          flipX: p.flipX,
+          facing: facingOf(p),
+          scale: p.scale ?? 1,
+          zOffset: i,
+        })),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(data.message || '저장에 실패했습니다.');
+      return;
+    }
+    setVersion(data.version ?? version + 1);
+    persistRoom(placements, slots);
+    setEditSnapshot(null);
+    clearEditDraft();
+    pendingRoomRef.current = null;
+    setDecorating(false);
+    setEditing(false);
+  }, [childId, version, slots, placements]);
+
+  const owned = useMemo(() => new Set(ownedItemIds), [ownedItemIds]);
+  const toBuy = useMemo(
+    () => (editing ? itemsToBuy({ placements, slots }, editSnapshot, catalog, owned) : []),
+    [editing, placements, slots, editSnapshot, catalog, owned],
+  );
+  const totalPrice = toBuy.reduce((sum, i) => sum + i.priceCoins, 0);
+
+  // 저장·구매하기 — 아직 안 산 유료 아이템이 있으면 한꺼번에 사고 나서 방을 저장한다.
+  // 보석이 모자라면 사지 않고 얼마나 모자란지 띄운다(충전하기로 이어진다).
+  const handleSaveEdit = useCallback(async () => {
+    // 저장 버튼을 연달아 눌러 같은 내용을 두 번 보내는 걸 막는다
+    if (saving) return;
     setSaving(true);
     try {
-      const res = await fetch(`/api/rooms/${childId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...realtimeHeaders() },
-        body: JSON.stringify({
-          version,
-          wallpaperItemId: slots.wallpaper?.id ?? null,
-          flooringItemId: slots.flooring?.id ?? null,
-          // 배열 순서가 곧 겹침 순서다. 다시 불러올 때 이 순서로 정렬한다.
-          placements: placements.map((p, i) => ({
-            itemId: p.itemId,
-            tileX: p.tileX,
-            tileY: p.tileY,
-            flipX: p.flipX,
-            facing: facingOf(p),
-            scale: p.scale ?? 1,
-            zOffset: i,
-          })),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        alert(data.message || '저장에 실패했습니다.');
-        return;
+      if (childId) {
+        // 꾸미는 사이 운영자가 가격을 바꿨을 수 있어 누르는 순간의 가격으로 계산한다
+        const fresh = await refreshRoomItems();
+        applyCatalog(fresh);
+        const freshCatalog = fresh ? new Map(fresh.map((i) => [i.id, i])) : catalog;
+        const buying = itemsToBuy({ placements, slots }, editSnapshot, freshCatalog, owned);
+        if (buying.length) {
+          const res = await fetch('/api/rooms/purchase', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ childId, itemIds: buying.map((i) => i.id) }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (typeof data.shortage === 'number') {
+              setCoins(data.coins ?? coins);
+              setShortage({ total: data.total, coins: data.coins ?? 0 });
+            } else {
+              alert(data.message || '구매에 실패했습니다.');
+            }
+            return;
+          }
+          setOwnedItemIds(data.ownedItemIds ?? []);
+          setCoins(data.coins ?? 0);
+          track('room_items_purchase', { items: buying.length, coins: data.spent ?? 0 });
+        }
       }
-      setVersion(data.version ?? version + 1);
-      persistRoom(placements, slots);
-      editSnapshotRef.current = null;
-      pendingRoomRef.current = null;
-      setDecorating(false);
-      setEditing(false);
+      await saveRoom();
     } finally {
       setSaving(false);
     }
-  }, [saving, childId, version, slots, placements]);
+  }, [saving, childId, applyCatalog, catalog, placements, slots, editSnapshot, owned, coins, saveRoom]);
+
+  // 충전하기(모자람 안내·편집 모드 왼쪽 위 보석) — 꾸미던 방을 맡겨 두고 보석함을 연다. 앱 결제는 화면을 떠나지 않아 그대로 이어지고,
+  // 웹 결제(토스)에서 돌아오면 아래 복원이 편집 모드로 다시 연다.
+  const handleChargeForPurchase = useCallback(() => {
+    setShortage(null);
+    if (childId && editSnapshot) {
+      stashEditDraft({ childId, placements, slots, snapshot: editSnapshot, at: Date.now() });
+    }
+    setDecorating(false);
+    openGems();
+  }, [childId, editSnapshot, placements, slots, openGems]);
 
   // 이미지가 다 준비된 다음에 시트를 연다. 빈 칸이 먼저 보였다가 채워지지 않게.
   // 목록은 열 때마다 새로 받는다(가격이 바뀌었을 수 있다). 이미지는 처음 받은 것을 쓴다.
   const handlePickTab = useCallback(async (tab: CategoryTabId) => {
     setSheetCategory(tab);
-    await Promise.all([loadRoomItems(), refreshRoomItems()]);
+    const [, fresh] = await Promise.all([loadRoomItems(), refreshRoomItems()]);
+    applyCatalog(fresh);
     setDecorating(true);
-  }, []);
+  }, [applyCatalog]);
 
   // 시트에서 막 놓은 가구. 방에서 바로 선택된 상태로 보이게 넘긴다.
   const [focusPlacementId, setFocusPlacementId] = useState<string | null>(null);
@@ -948,6 +1086,7 @@ export default function HomeClient() {
         facing: 'FRONT',
         affordances: item.affordances,
         dynamicSlot: item.dynamicSlot ?? null,
+        surface: item.surface ?? null,
         sideImageUrl: item.sideImageUrl ?? null,
         sideTileW: item.sideTileW ?? null,
         sideTileH: item.sideTileH ?? null,
@@ -966,7 +1105,7 @@ export default function HomeClient() {
   }, []);
 
   /**
-   * 꾸미기에서 고른 가구의 위쪽 돌리기 버튼 — 정면 → 옆(오른쪽) → 뒤 → 옆(왼쪽)으로 돌린다(nextTurn).
+   * 꾸미기에서 고른 가구의 위쪽 돌리기 버튼 — 왼쪽 ↔ 오른쪽 그림으로 돌린다(nextTurn).
    * 방향이 바뀌면 칸 수도 바뀐다. 아랫변 가운데를 붙잡고 돌려 바닥에 놓인 자리가 튀지 않게 하고, 방 밖으로 나가면 안으로 당긴다.
    */
   const handleRotatePlacement = useCallback((id: string) => {
@@ -1034,6 +1173,11 @@ export default function HomeClient() {
           activeTab={sheetCategory}
           onPickTab={handlePickTab}
           onCollapse={() => setDecorating(false)}
+          totalPrice={totalPrice}
+          onRestore={handleRestoreEdit}
+          onReset={() => setConfirmReset(true)}
+          coins={coins}
+          onOpenGems={handleChargeForPurchase}
         />
       ) : (
         <RoomChrome
@@ -1067,12 +1211,9 @@ export default function HomeClient() {
         onChangeCategory={setSheetCategory}
         ownedItemIds={ownedItemIds}
         coins={coins}
-        onPurchase={handlePurchase}
-        onCharge={openGems}
         menu={menu ?? []}
         onChangeMenu={handleChangeMenu}
         babyMonths={age.months}
-        babyGender={child.gender === 'female' ? 'female' : 'male'}
       />
 
       <MyPage
@@ -1091,6 +1232,16 @@ export default function HomeClient() {
       />
 
       <ConfirmModal
+        open={shortage !== null}
+        showThumbnail={false}
+        title={`보석이 ${shortage ? shortage.total - shortage.coins : 0}개 모자라요`}
+        description={`구매에 보석 ${shortage?.total ?? 0}개가 필요한데\n지금 ${shortage?.coins ?? 0}개를 갖고 있어요.\n충전하고 돌아오면 바로 구매할 수 있어요.`}
+        confirmLabel="충전하기"
+        onCancel={() => setShortage(null)}
+        onConfirm={handleChargeForPurchase}
+      />
+
+      <ConfirmModal
         open={confirmDiscard}
         showThumbnail={false}
         title="저장하지 않고 나갈까요?"
@@ -1098,6 +1249,16 @@ export default function HomeClient() {
         confirmLabel="나가기"
         onCancel={() => setConfirmDiscard(false)}
         onConfirm={discardEdit}
+      />
+
+      <ConfirmModal
+        open={confirmReset}
+        showThumbnail={false}
+        title="방을 초기화할까요?"
+        description={'놓은 가구와 벽지·바닥을 모두 치우고 빈 방으로 만들어요.\n저장하기를 눌러야 반영되고, 저장하지 않고 나가면 원래대로 돌아가요.'}
+        confirmLabel="초기화"
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={handleResetEdit}
       />
 
       <RemoveSheet

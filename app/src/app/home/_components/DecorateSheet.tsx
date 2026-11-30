@@ -4,14 +4,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import BottomSheet from '@/components/BottomSheet';
 import { CATEGORY_TABS, type CategoryTabId } from './scene';
 import { GemIcon } from './icons';
-import ConfirmModal, { PriceTitle } from './ConfirmModal';
 import MenuPicker from './MenuPicker';
 import { loadRoomItems, refreshRoomItems } from './roomItems';
 import type { ActionId } from './RoomChrome';
 import { LoadingBlock } from '@/components/Loading';
-import ItemBabyPreview from './ItemBabyPreview';
 import { itemPreview } from './affordances';
-import type { Gender } from './babySprite';
 
 export type RoomItem = {
   id: string;
@@ -33,6 +30,16 @@ export type RoomItem = {
   sideTileH?: number | null;
   /** 뒷모습(벽 쪽을 보는 모습) 그림. 있으면 꾸미기에서 뒤로 돌려 놓을 수 있다. */
   backImageUrl?: string | null;
+  /**
+   * 쿼터뷰 도트 그림(하보 방식) — 그림 1픽셀 = 방 1픽셀로 그대로 찍는다(늘리거나 기울이지 않는다).
+   * footW·footD 는 바닥 가구가 차지하는 쿼터뷰 칸, anchorX·anchorY 는 그림 안의 기준점
+   * (바닥 가구는 발자국 앞 꼭짓점, 벽에 거는 것은 벽에 닿는 아랫변 가운데).
+   */
+  pixelArt?: boolean;
+  footW?: number | null;
+  footD?: number | null;
+  anchorX?: number | null;
+  anchorY?: number | null;
 };
 
 /**
@@ -57,14 +64,11 @@ interface Props {
   /** 보유 중인 아이템 id. 무료 아이템은 여기 없어도 보유로 본다. */
   ownedItemIds: string[];
   coins: number;
-  onPurchase: (item: RoomItem) => Promise<boolean>;
-  onCharge: () => void;
   /** 메뉴 탭에서 쓰는 기록 버튼 선택 */
   menu: ActionId[];
   onChangeMenu: (next: ActionId[]) => void;
-  /** 아기 반응 미리보기에 쓰는 우리 아이 개월수·성별 */
+  /** 아이템 아래 '할 수 있는 행동' 줄에 쓰는 우리 아이 개월수 */
   babyMonths: number;
-  babyGender: Gender;
 }
 
 export default function DecorateSheet({
@@ -75,16 +79,11 @@ export default function DecorateSheet({
   onChangeCategory,
   ownedItemIds,
   coins,
-  onPurchase,
-  onCharge,
   menu,
   onChangeMenu,
   babyMonths,
-  babyGender,
 }: Props) {
   const [items, setItems] = useState<RoomItem[] | null>(null);
-  const [buying, setBuying] = useState<RoomItem | null>(null);
-  const [busy, setBusy] = useState(false);
   const [menuDraft, setMenuDraft] = useState(menu);
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -119,7 +118,8 @@ export default function DecorateSheet({
     if (listRef.current) listRef.current.scrollTop = 0;
   }, [open, category]);
 
-  // 누르는 순간의 가격으로 판단한다. 시트를 연 사이 운영자가 유료로 바꿨을 수 있다.
+  // 미보유 유료 아이템도 바로 놓는다. 값은 꾸미기를 마칠 때 하단 구매하기로 한꺼번에 치른다(HomeClient).
+  // 누르는 순간의 카탈로그로 놓는다. 시트를 연 사이 운영자가 판매를 내렸을 수 있다.
   const tapping = useRef(false);
   const tap = async (item: RoomItem) => {
     if (tapping.current) return;
@@ -130,33 +130,11 @@ export default function DecorateSheet({
       const latest = fresh?.find((i) => i.id === item.id);
       // 그새 판매가 내려간 아이템은 놓지 않는다
       if (fresh && !latest) return;
-      const target = latest ?? item;
-      if (isOwned(target)) onPick(target);
-      else setBuying(target);
+      onPick(latest ?? item);
     } finally {
       tapping.current = false;
     }
   };
-
-  const confirmPurchase = async () => {
-    if (!buying) return;
-    const price = buying.priceCoins;
-    // 잔액이 모자라면 구매 대신 충전으로 보낸다
-    if (coins < price) {
-      setBuying(null);
-      onCharge();
-      return;
-    }
-    setBusy(true);
-    try {
-      const ok = await onPurchase(buying);
-      if (ok) setBuying(null);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const shortOnCoins = buying ? coins < (buying.priceCoins) : false;
 
   const saveAndClose = () => {
     if (isMenuTab) onChangeMenu(menuDraft);
@@ -230,7 +208,7 @@ export default function DecorateSheet({
                 <div className="grid grid-cols-[repeat(6,50px)] justify-between gap-y-[10px]">
                   {visible.map((item) => {
                     const mine = isOwned(item);
-                    // 놓으면 아기가 이 아이템으로 하는 행동 — 칸 모서리 아기와 이름 아래 한 줄로 보여 준다
+                    // 놓으면 아기가 이 아이템으로 하는 행동 — 이름 아래 한 줄로 보여 준다
                     const preview = itemPreview(item, babyMonths);
                     // 유료인데 보유 중이면 구매한 아이템. 무료 아이템과 겉모습이 같아 따로 표시한다.
                     const bought = item.priceCoins > 0 && mine;
@@ -270,14 +248,6 @@ export default function DecorateSheet({
                         </span>
                         {preview && (
                           <>
-                            <span className="absolute right-[-8px] top-[26px] pointer-events-none">
-                              <ItemBabyPreview
-                                behavior={preview.behavior}
-                                months={babyMonths}
-                                gender={babyGender}
-                                ready={preview.ready}
-                              />
-                            </span>
                             <span
                               className="-mt-[4px] text-[10px] leading-[1.4] text-center whitespace-nowrap"
                               style={{ color: preview.ready ? '#3078C9' : '#BBC0C5' }}
@@ -333,23 +303,6 @@ export default function DecorateSheet({
         </div>
       </BottomSheet>
 
-      <ConfirmModal
-        open={buying !== null}
-        imageUrl={buying?.imageUrl}
-        title={<PriceTitle name={buying?.name ?? ''} price={buying?.priceCoins ?? 0} />}
-        // 보석이 모자라도 안내 문구는 같고, 버튼만 충전하기로 바뀐다(디자인).
-        description={
-          <>
-            구매한 제품은 계속 보관되며
-            <br />
-            언제든 방 꾸미기에 사용할 수 있어요.
-          </>
-        }
-        confirmLabel={shortOnCoins ? '충전하기' : '구매하기'}
-        busy={busy}
-        onCancel={() => setBuying(null)}
-        onConfirm={confirmPurchase}
-      />
     </>
   );
 }
