@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
@@ -14,12 +14,6 @@ import sharp from 'sharp';
  * 이게 없으면 Supabase 기본값(no-cache)이라 홈에 들어올 때마다 이미지를 재검증한다.
  */
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
-
-/**
- * 방 꾸미기 스프라이트의 최대 변 길이(px). 꾸미기 그림은 모두 도트 그림(바닥 한 칸 32×16)이라
- * 가장 큰 가구·벽지도 수백 px 안이다. 이보다 크면 AI 원본처럼 아직 도트로 정리하지 않은 그림이다.
- */
-const SPRITE_MAX_PX = 512;
 
 @Injectable()
 export class StorageService {
@@ -92,17 +86,10 @@ export class StorageService {
 }
 
 /**
- * 도트 그림을 무손실 WebP 로 바꾼다. 크기는 그대로 둔다.
+ * 도트 그림을 무손실 WebP 로 바꾼다. 크기는 그대로 둔다 — 크기 제한도 없다.
  * 손실 압축(quality 90)이나 축소는 도트 경계를 번지게 해 색이 수천 개로 늘어난다(8색 그림 → 2,430색).
- * 너무 큰 그림은 받지 않는다 — 줄여서 맞추면 도트가 뭉개지니 정리한 도트 그림을 다시 올리게 한다.
+ * 방에 맞는 크기로 줄이는 건 어드민이 올리기 전에 바닥 칸에 맞춰 한다(fitSprite).
  */
-export async function optimizeSprite(buffer: Buffer): Promise<Buffer> {
-  const img = sharp(buffer);
-  const { width = 0, height = 0 } = await img.metadata();
-  if (Math.max(width, height) > SPRITE_MAX_PX) {
-    throw new BadRequestException(
-      `그림이 너무 큽니다(${width}×${height}). 도트 그림은 긴 변 ${SPRITE_MAX_PX}px 이하여야 합니다 — AI 원본이면 도트로 정리한 뒤 올려 주세요.`,
-    );
-  }
-  return img.webp({ lossless: true }).toBuffer();
+export function optimizeSprite(buffer: Buffer): Promise<Buffer> {
+  return sharp(buffer).webp({ lossless: true }).toBuffer();
 }
