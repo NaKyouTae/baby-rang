@@ -7,12 +7,13 @@ async function token() {
   return (await cookies()).get('access_token')?.value;
 }
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ childId: string }> }) {
+export async function GET(req: NextRequest, { params }: { params: Promise<{ childId: string }> }) {
   const { childId } = await params;
   const t = await token();
   if (!t) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const res = await fetch(`${API_URL}/rooms/${childId}`, {
+  // 가족의 방(셀) 중 어느 방인가 — cellX·cellY 를 그대로 넘긴다
+  const res = await fetch(`${API_URL}/rooms/${childId}${req.nextUrl.search}`, {
     headers: { Authorization: `Bearer ${t}` },
     cache: 'no-store',
   });

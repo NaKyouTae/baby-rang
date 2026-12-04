@@ -25,9 +25,25 @@ export interface GrowthRecordChange<R = unknown> {
   actor: { userId: string; label: string };
 }
 
+/** 가족의 방(셀) 자리 — 육각 격자의 축 좌표(x 오른쪽, y 오른쪽 아래 줄). 첫 방이 (0, 0) 이다. */
+export type RoomCell = { x: number; y: number };
+
+type RoomSurfaceItem = { id: string; imageUrl: string | null; pixelArt?: boolean } | null;
+
 /** 서버 rooms.service 의 'room' 이벤트 — 다른 기기가 저장한 방. GET /api/rooms/:childId 응답과 같은 모양에 childId 가 붙는다. */
 export interface RoomChange<P = unknown> {
   childId: string;
+  /** 바뀐 방(셀). 셀이 생기기 전 서버는 보내지 않는다(그땐 첫 방). */
+  cell?: RoomCell;
+  /** 가족의 모든 방 — 둘레에 꾸민 그대로 그린다. isMain 은 메인 방. */
+  cells?: {
+    cellX: number;
+    cellY: number;
+    isMain?: boolean;
+    wallpaper: RoomSurfaceItem;
+    flooring: RoomSurfaceItem;
+    placements?: P[];
+  }[];
   room: {
     id: string;
     wallpaper: { id: string; imageUrl: string | null } | null;

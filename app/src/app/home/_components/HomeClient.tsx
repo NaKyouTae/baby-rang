@@ -14,17 +14,20 @@ import { loadRoomItems, refreshRoomItems } from './roomItems';
 import { TYPE_CONFIG, type GrowthType } from '../../growth-record/types';
 import { buildDefaultRecordData } from '../../growth-record/recordDefaults';
 import { reloadNativeWidget, reloadWidget } from '@/lib/widgetBridge';
-import { realtimeHeaders, useGrowthRecordChanges, useRoomChanges, type RoomChange } from '@/lib/realtime';
+import {
+  realtimeHeaders,
+  useGrowthRecordChanges,
+  useRoomChanges,
+  type RoomCell,
+  type RoomChange,
+} from '@/lib/realtime';
 import RemoveSheet from './RemoveSheet';
 import {
   facingOf,
   fromServerPlacement,
-  hOf,
   imageOf,
-  nextTurn,
   pixelFields,
   preloadSprites,
-  wOf,
   type Placement,
   type ServerPlacement,
 } from './placements';
@@ -39,6 +42,7 @@ import RoomChrome, {
   type ActionId,
 } from './RoomChrome';
 import EditChrome from './EditChrome';
+import { GemIcon } from './icons';
 import ConfirmModal from './ConfirmModal';
 import ViewChrome from './ViewChrome';
 import type { CategoryTabId } from './scene';
@@ -214,7 +218,8 @@ const EDIT_DRAFT_KEY = 'babyrang.home.editDraft';
 const EDIT_DRAFT_TTL_MS = 30 * 60 * 1000;
 
 type EditSnapshot = { placements: Placement[]; slots: Slots };
-type EditDraft = EditSnapshot & { childId: string; snapshot: EditSnapshot; at: number };
+/** cell 은 꾸미던 방 — 메인이 아닌 방을 꾸미다 충전하러 갔으면 그 방으로 돌아온다 */
+type EditDraft = EditSnapshot & { childId: string; snapshot: EditSnapshot; at: number; cell?: RoomCell };
 
 function stashEditDraft(draft: EditDraft) {
   try {
@@ -236,6 +241,26 @@ function takeEditDraft(childId: string): EditDraft | null {
     return null;
   }
 }
+
+/**
+ * 가족의 방(셀) 하나 — 지금 보는 방 둘레에 꾸민 그대로 그린다.
+ * isMain 은 메인 방(아이들이 지내고 먼저 보이는 방)이다.
+ */
+export type CellShell = {
+  cellX: number;
+  cellY: number;
+  isMain: boolean;
+  wallpaper: Slot;
+  flooring: Slot;
+  placements: Placement[];
+};
+
+const toSlot = (it?: { id: string; imageUrl: string | null; pixelArt?: boolean } | null): Slot =>
+  it ? { id: it.id, imageUrl: it.imageUrl, pixelArt: it.pixelArt ?? false } : null;
+const HOME_CELL: RoomCell = { x: 0, y: 0 };
+/** 방(셀) 하나를 붙이는 값(보석). 서버 rooms.service 의 ROOM_PRICE 와 같다. */
+const ROOM_PRICE = 100;
+const sameCell = (a: RoomCell, b: RoomCell) => a.x === b.x && a.y === b.y;
 
 function clearEditDraft() {
   try {
@@ -416,6 +441,20 @@ export default function HomeClient() {
   const [slots, setSlots] = useState<Slots>(loadSavedSlots);
   // 서버의 방 버전. 공동 양육자가 먼저 바꿨으면 저장이 거절된다.
   const [version, setVersion] = useState(0);
+  // 가족의 방(셀)들과 지금 보는 방. 방마다 벽·바닥·가구가 따로다.
+  // 홈은 늘 메인 방을 보고, 꾸미기에서만 다른 방을 눌러 옮겨 가 꾸민다.
+  const [cell, setCell] = useState<RoomCell>(HOME_CELL);
+  const cellRef = useRef(cell);
+  useEffect(() => {
+    cellRef.current = cell;
+  }, [cell]);
+  const [cells, setCells] = useState<CellShell[]>([]);
+  const mainShell = cells.find((c) => c.isMain);
+  const mainCell = useMemo<RoomCell>(
+    () => (mainShell ? { x: mainShell.cellX, y: mainShell.cellY } : HOME_CELL),
+    [mainShell],
+  );
+  const onMain = sameCell(cell, mainCell);
   const [saving, setSaving] = useState(false);
   // 꾸미기 카탈로그(가격 확인용). 편집에 들어갈 때와 탭을 열 때, 구매 직전에 새로 받는다.
   const [catalog, setCatalog] = useState<Map<string, RoomItem>>(() => new Map());
@@ -604,49 +643,80 @@ export default function HomeClient() {
   }, []);
 
   // 서버의 방(GET /api/rooms 응답, 또는 다른 기기가 저장해 소켓으로 온 방)을 화면에 그린다.
+  const applyCells = useCallback((list: RoomChange['cells']) => {
+    if (!list) return;
+    const next = list.map((c) => ({
+      cellX: c.cellX,
+      cellY: c.cellY,
+      isMain: c.isMain ?? false,
+      wallpaper: toSlot(c.wallpaper),
+      flooring: toSlot(c.flooring),
+      placements: ((c.placements ?? []) as ServerPlacement[]).map(fromServerPlacement),
+    }));
+    setCells(next);
+    preloadSprites(
+      next.flatMap((c) => [c.wallpaper?.imageUrl ?? null, c.flooring?.imageUrl ?? null, ...c.placements.map(imageOf)]),
+    );
+  }, []);
   const applyRoom = useCallback(
-    (data: Pick<RoomChange<unknown>, 'room' | 'placements' | 'version'>) => {
+    (data: Pick<RoomChange<unknown>, 'room' | 'placements' | 'version' | 'cell' | 'cells'>) => {
       const loaded = ((data.placements ?? []) as ServerPlacement[]).map(fromServerPlacement);
-      const toSlot = (it?: { id: string; imageUrl: string | null; pixelArt?: boolean } | null): Slot =>
-        it ? { id: it.id, imageUrl: it.imageUrl, pixelArt: it.pixelArt ?? false } : null;
       const nextSlots: Slots = {
         wallpaper: toSlot(data.room?.wallpaper),
         flooring: toSlot(data.room?.flooring),
       };
       setPlacements(loaded);
       setSlots(nextSlots);
-      persistRoom(loaded, nextSlots);
       setVersion(data.version ?? 0);
+      applyCells(data.cells);
+      const at = data.cell ? { x: data.cell.x, y: data.cell.y } : HOME_CELL;
+      if (!sameCell(at, cellRef.current)) setCell(at);
+      cellRef.current = at;
+      // 브라우저에는 메인 방만 남긴다 — 다음에 열 때 서버 응답 전에 먼저 그리는 방이다
+      const main = data.cells?.find((c) => c.isMain);
+      if (!main || sameCell(at, { x: main.cellX, y: main.cellY })) persistRoom(loaded, nextSlots);
       preloadSprites([
         ...loaded.map(imageOf),
         ...Object.values(nextSlots).map((v) => v?.imageUrl ?? null),
       ]);
+      return { placements: loaded, slots: nextSlots };
     },
-    [],
+    [applyCells],
   );
 
   // 서버에 저장된 방을 불러온다. 데모(비로그인)는 브라우저 저장만 쓴다.
   const childId = selectedChild?.id;
+  // at 을 주지 않으면 메인 방이다. 없어진 방이면(다른 기기가 지운 경우 등) 메인 방을 다시 부른다.
   const loadRoom = useCallback(
-    (id: string, isAlive: () => boolean = () => true) =>
-      fetch(`/api/rooms/${id}`)
+    (id: string, isAlive: () => boolean = () => true, at: RoomCell | null = null) =>
+      fetch(at ? `/api/rooms/${id}?cellX=${at.x}&cellY=${at.y}` : `/api/rooms/${id}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (isAlive() && data) applyRoom(data);
+          if (!isAlive() || !data) return null;
+          const known = !at || (data.cells as RoomChange['cells'])?.some((c) => c.cellX === at.x && c.cellY === at.y);
+          if (!known) {
+            return fetch(`/api/rooms/${id}`)
+              .then((r) => (r.ok ? r.json() : null))
+              .then((main) => (isAlive() && main ? applyRoom(main) : null));
+          }
+          return applyRoom(data);
         })
         .catch(() => {
           /* 불러오기 실패는 빈 방으로 둔다 — 저장은 여전히 가능하다 */
+          return null;
         }),
     [applyRoom],
   );
   useEffect(() => {
     if (!childId) return;
     let alive = true;
-    void loadRoom(childId, () => alive).then(() => {
+    void loadRoom(childId, () => alive).then(async () => {
       if (!alive) return;
       // 충전하러 갔다 돌아왔으면(토스 결제) 꾸미던 방으로 편집 모드를 다시 연다
       const draft = takeEditDraft(childId);
       if (!draft) return;
+      if (draft.cell && !sameCell(draft.cell, cellRef.current)) await loadRoom(childId, () => alive, draft.cell);
+      if (!alive) return;
       setPlacements(draft.placements);
       setSlots(draft.slots);
       setEditSnapshot(draft.snapshot);
@@ -876,7 +946,9 @@ export default function HomeClient() {
   useRoomChanges(
     childId,
     (change) => {
-      if (editingRef.current) pendingRoomRef.current = change;
+      // 다른 방(셀)이 바뀌었으면 방 목록(둘레에 그리는 벽지·바닥)만 바꾼다
+      if (change.cell && !sameCell(change.cell, cellRef.current)) applyCells(change.cells);
+      else if (editingRef.current) pendingRoomRef.current = change;
       else applyRoom(change);
     },
     () => {
@@ -905,7 +977,6 @@ export default function HomeClient() {
   // 편집 모드에 들어갈 때의 방. 저장하지 않고 나가면 이걸로 되돌린다.
   const [editSnapshot, setEditSnapshot] = useState<EditSnapshot | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
   // 보석이 모자랄 때 띄우는 안내. 얼마나 모자란지 담는다.
   const [shortage, setShortage] = useState<{ total: number; coins: number } | null>(null);
   // 꾸미기는 로그인해야 한다. 데모 방을 꾸며도 저장할 곳이 없다.
@@ -942,15 +1013,6 @@ export default function HomeClient() {
     setFocusPlacementId(null);
   }, [editSnapshot]);
 
-  // 초기화 — 가구를 모두 치우고 벽지·바닥도 빈 방으로 돌린다. 편집 모드는 그대로라 저장해야 남는다.
-  const handleResetEdit = useCallback(() => {
-    setPlacements([]);
-    setSlots(EMPTY_SLOTS);
-    setDecorating(false);
-    setFocusPlacementId(null);
-    setConfirmReset(false);
-  }, []);
-
   // X — 저장은 저장하기 버튼으로만 한다. 바꾼 게 있으면 버릴지 먼저 묻는다.
   const handleExitEdit = useCallback(() => {
     const changed =
@@ -960,21 +1022,129 @@ export default function HomeClient() {
   }, [editSnapshot, placements, slots, discardEdit]);
 
 
+  // 꾸미던 걸 저장하지 않은 채로는 다른 방으로 가지 않는다 — 옮기면 꾸민 게 사라진다
+  const editChanged =
+    editing && !!editSnapshot && (editSnapshot.placements !== placements || editSnapshot.slots !== slots);
+  const blockedByEdit = useCallback(() => {
+    if (!editChanged) return false;
+    alert('꾸민 내용을 먼저 저장하거나 되돌린 뒤 다른 방으로 옮겨 주세요.');
+    return true;
+  }, [editChanged]);
+
+  // 다른 방(셀)을 누르면 그 방으로 옮긴다. 꾸미는 중이면 그 방을 이어서 꾸민다.
+  const [cellBusy, setCellBusy] = useState(false);
+  const handleSelectCell = useCallback(
+    async (at: RoomCell) => {
+      if (!childId || cellBusy || sameCell(at, cell) || blockedByEdit()) return;
+      setCellBusy(true);
+      const loaded = await loadRoom(childId, undefined, at);
+      setCellBusy(false);
+      if (loaded && editingRef.current) setEditSnapshot(loaded);
+      setFocusPlacementId(null);
+    },
+    [childId, cellBusy, cell, blockedByEdit, loadRoom],
+  );
+
+  // 꾸미기 밖에서는 늘 메인 방을 본다 — 꾸미기를 끝냈거나 다른 기기에서 메인 방을 바꿨으면 메인 방으로 돌아간다
+  useEffect(() => {
+    if (!childId || editing || onMain) return;
+    let alive = true;
+    void loadRoom(childId, () => alive);
+    return () => {
+      alive = false;
+    };
+  }, [childId, editing, onMain, loadRoom]);
+
+  // 지금 꾸미는 방을 메인 방으로 — 아이들이 이 방으로 옮겨 오고, 홈에서 이 방이 먼저 보인다
+  const handleMakeMain = useCallback(async () => {
+    if (!childId || cellBusy || blockedByEdit()) return;
+    setCellBusy(true);
+    try {
+      const res = await fetch(`/api/rooms/${childId}/main`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...realtimeHeaders() },
+        body: JSON.stringify({ cellX: cell.x, cellY: cell.y }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.message || '메인 방을 바꾸지 못했어요.');
+        return;
+      }
+      applyCells(data.cells);
+      persistRoom(placements, slots);
+    } finally {
+      setCellBusy(false);
+    }
+  }, [childId, cellBusy, blockedByEdit, cell, applyCells, placements, slots]);
+
+  // 방 추가 — 빈 자리(+)를 누르면 묻고, 만들면 새 방으로 옮겨 이어서 꾸민다.
+  const [addCellAt, setAddCellAt] = useState<RoomCell | null>(null);
+  // 방 추가를 열 때까지 PixelScreen 에 넘기지 않는다(아래 onAddCell 주석 참고)
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const handleAskAddCell = useCallback(
+    (at: RoomCell) => {
+      if (!childId || blockedByEdit()) return;
+      // 보석이 모자라면 충전 안내부터
+      if (coins < ROOM_PRICE) {
+        setShortage({ total: ROOM_PRICE, coins });
+        return;
+      }
+      setAddCellAt(at);
+    },
+    [childId, blockedByEdit, coins],
+  );
+  const handleAddCell = useCallback(async () => {
+    const at = addCellAt;
+    if (!childId || !at) return;
+    setCellBusy(true);
+    try {
+      const res = await fetch(`/api/rooms/${childId}/cells`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...realtimeHeaders() },
+        body: JSON.stringify({ cellX: at.x, cellY: at.y }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.message || '방을 추가하지 못했어요.');
+        // 다른 기기에서 보석을 써서 모자랐을 수 있다 — 잔액을 다시 받는다
+        reloadInventory();
+        return;
+      }
+      if (typeof data.coins === 'number') setCoins(data.coins);
+      const loaded = applyRoom(data);
+      if (editingRef.current) setEditSnapshot(loaded);
+      setFocusPlacementId(null);
+    } finally {
+      setCellBusy(false);
+      setAddCellAt(null);
+    }
+  }, [childId, addCellAt, applyRoom, reloadInventory]);
+
   // 저장 — 방 전체를 한 번에 덮어쓴다. 가구 하나씩 보내면 겹침 검사를 매번 전체로
   // 다시 해야 하고, 공동 양육자가 동시에 편집할 때 깨진다.
+  // 저장하고도 꾸미기에 머무르니, 저장 버튼에 잠깐 '저장됨'을 띄워 저장된 걸 알린다
+  const [savedFlash, setSavedFlash] = useState(false);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashSaved = useCallback(() => {
+    setSavedFlash(true);
+    if (savedTimer.current) clearTimeout(savedTimer.current);
+    savedTimer.current = setTimeout(() => setSavedFlash(false), 1500);
+  }, []);
+
   const saveRoom = useCallback(async () => {
     if (!childId) {
       // 데모(비로그인)는 브라우저 저장만 쓴다
       persistRoom(placements, slots);
-      setEditSnapshot(null);
-      setDecorating(false);
-      setEditing(false);
+      setEditSnapshot({ placements, slots });
+      flashSaved();
       return;
     }
     const res = await fetch(`/api/rooms/${childId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...realtimeHeaders() },
       body: JSON.stringify({
+        cellX: cell.x,
+        cellY: cell.y,
         version,
         wallpaperItemId: slots.wallpaper?.id ?? null,
         flooringItemId: slots.flooring?.id ?? null,
@@ -997,13 +1167,20 @@ export default function HomeClient() {
       return;
     }
     setVersion(data.version ?? version + 1);
-    persistRoom(placements, slots);
-    setEditSnapshot(null);
+    // 저장해도 꾸미기는 이어 간다 — 지금 방이 새 기준(되돌리기·구매 계산의 출발점)이 된다
+    if (onMain) persistRoom(placements, slots);
+    setEditSnapshot({ placements, slots });
     clearEditDraft();
     pendingRoomRef.current = null;
-    setDecorating(false);
-    setEditing(false);
-  }, [childId, version, slots, placements]);
+    flashSaved();
+    setCells((prev) =>
+      prev.map((c) =>
+        c.cellX === cell.x && c.cellY === cell.y
+          ? { ...c, wallpaper: slots.wallpaper, flooring: slots.flooring, placements }
+          : c,
+      ),
+    );
+  }, [childId, version, slots, placements, cell, onMain, flashSaved]);
 
   const owned = useMemo(() => new Set(ownedItemIds), [ownedItemIds]);
   const toBuy = useMemo(
@@ -1057,11 +1234,11 @@ export default function HomeClient() {
   const handleChargeForPurchase = useCallback(() => {
     setShortage(null);
     if (childId && editSnapshot) {
-      stashEditDraft({ childId, placements, slots, snapshot: editSnapshot, at: Date.now() });
+      stashEditDraft({ childId, placements, slots, snapshot: editSnapshot, at: Date.now(), cell });
     }
     setDecorating(false);
     openGems();
-  }, [childId, editSnapshot, placements, slots, openGems]);
+  }, [childId, editSnapshot, placements, slots, openGems, cell]);
 
   // 이미지가 다 준비된 다음에 시트를 연다. 빈 칸이 먼저 보였다가 채워지지 않게.
   // 목록은 열 때마다 새로 받는다(가격이 바뀌었을 수 있다). 이미지는 처음 받은 것을 쓴다.
@@ -1127,29 +1304,6 @@ export default function HomeClient() {
     });
   }, []);
 
-  /**
-   * 꾸미기에서 고른 가구의 위쪽 돌리기 버튼 — 왼쪽 ↔ 오른쪽 그림으로 돌린다(nextTurn).
-   * 방향이 바뀌면 칸 수도 바뀐다. 아랫변 가운데를 붙잡고 돌려 바닥에 놓인 자리가 튀지 않게 하고, 방 밖으로 나가면 안으로 당긴다.
-   */
-  const handleRotatePlacement = useCallback((id: string) => {
-    setPlacements((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        const turn = nextTurn(p);
-        if (!turn) return p;
-        const next: Placement = { ...p, ...turn };
-        const nw = wOf(next);
-        const nh = hOf(next);
-        // 아랫변 가운데를 그대로 둔다. 바닥 밖으로 나가면 방이 그릴 때 격자 안으로 붙인다.
-        return {
-          ...next,
-          tileX: p.tileX + (wOf(p) - nw) / 2,
-          tileY: Math.max(0, p.tileY + hOf(p) - nh),
-        };
-      }),
-    );
-  }, []);
-
   /** 오른쪽 뒤집기 버튼 — 좌우 반전. 옆으로 놓았으면 오른쪽 ↔ 왼쪽을 보게 된다. 칸 수는 그대로다. */
   const handleFlipPlacement = useCallback((id: string) => {
     setPlacements((prev) => prev.map((p) => (p.id === id ? { ...p, flipX: !p.flipX } : p)));
@@ -1167,15 +1321,21 @@ export default function HomeClient() {
       style={{ fontFamily: 'Galmuri11Fig, Galmuri11, monospace' }}
     >
       <PixelScreen
+        // 아이들은 메인 방에서 지낸다 — 다른 방을 꾸미는 동안에도 메인 방에 그대로 보인다
         kids={roomKids}
         wallpaperUrl={slots.wallpaper?.imageUrl ?? null}
         flooringUrl={slots.flooring?.imageUrl ?? null}
         wallpaperPixelArt={slots.wallpaper?.pixelArt ?? false}
         flooringPixelArt={slots.flooring?.pixelArt ?? false}
         placements={placements}
+        cells={cells}
+        activeCell={cell}
+        onSelectCell={editing ? handleSelectCell : undefined}
+        // 방 추가는 일정을 보고 연다 — 그때 아래 두 줄의 주석을 푼다(빈 자리·보석 값이 그려지고 누르면 방이 붙는다)
+        // onAddCell={isAuthenticated ? handleAskAddCell : undefined}
+        // addCellPrice={ROOM_PRICE}
         editing={editing}
         onMovePlacement={handleMovePlacement}
-        onRotatePlacement={handleRotatePlacement}
         onFlipPlacement={handleFlipPlacement}
         onLongPressPlacement={setRemoveTarget}
         focusId={focusPlacementId}
@@ -1191,12 +1351,13 @@ export default function HomeClient() {
           onClose={handleExitEdit}
           onSave={handleSaveEdit}
           saving={saving}
+          saved={savedFlash}
           activeTab={sheetCategory}
           onPickTab={handlePickTab}
           onCollapse={() => setDecorating(false)}
           totalPrice={totalPrice}
           onRestore={handleRestoreEdit}
-          onReset={() => setConfirmReset(true)}
+          onMakeMain={onMain ? undefined : handleMakeMain}
           coins={coins}
           onOpenGems={handleChargeForPurchase}
         />
@@ -1272,13 +1433,19 @@ export default function HomeClient() {
       />
 
       <ConfirmModal
-        open={confirmReset}
+        open={addCellAt !== null}
         showThumbnail={false}
-        title="방을 초기화할까요?"
-        description={'놓은 가구와 벽지·바닥을 모두 치우고 빈 방으로 만들어요.\n저장하기를 눌러야 반영되고, 저장하지 않고 나가면 원래대로 돌아가요.'}
-        confirmLabel="초기화"
-        onCancel={() => setConfirmReset(false)}
-        onConfirm={handleResetEdit}
+        title="방을 추가할까요?"
+        description={
+          <span className="inline-flex items-center gap-[4px] align-middle">
+            <GemIcon size={16} />
+            <span className="text-[#121212] tabular-nums">보석 {ROOM_PRICE}개</span>로 방을 추가해요.
+          </span>
+        }
+        confirmLabel="추가하기"
+        busy={cellBusy}
+        onCancel={() => setAddCellAt(null)}
+        onConfirm={handleAddCell}
       />
 
       <RemoveSheet

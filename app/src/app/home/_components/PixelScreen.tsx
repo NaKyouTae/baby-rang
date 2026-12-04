@@ -10,7 +10,6 @@ import {
   imageOf,
   isPixelSprite,
   isSide,
-  nextTurn,
   preloadSprites,
   spriteVersion,
   wOf,
@@ -28,9 +27,16 @@ import {
   WALL_H,
   WORLD_H,
   WORLD_W,
+  cellOffset,
+  cellRoom,
   drawIsoRoom,
+  hitsRoom,
   isWallItem,
   isoRoom,
+  openCells,
+  roomHex,
+  type CellPos,
+  type IsoRoom,
   snapFloor,
   snapWallSprite,
 } from './isoRoom';
@@ -39,6 +45,7 @@ import {
   actorDepth,
   actorSprite,
   createActor,
+  onFloor as keepOnFloor,
   createProp,
   dropActor,
   moveHeldActor,
@@ -81,11 +88,9 @@ interface Props {
   editing: boolean;
   onMovePlacement: (id: string, tileX: number, tileY: number) => void;
   /**
-   * 고른 가구 위쪽의 돌리기 버튼. 왼쪽 ↔ 오른쪽, 오른쪽 그림이 없으면 숨긴다.
-   * 가구를 탭하면 고르기만 한다 — 탭마다 돌아가면 고르려고 누르다 방향이 바뀌어 버린다.
+   * 고른 가구 위쪽의 뒤집기 버튼. 좌우 반전.
+   * 가구를 탭하면 고르기만 한다 — 탭마다 뒤집히면 고르려고 누르다 방향이 바뀌어 버린다.
    */
-  onRotatePlacement: (id: string) => void;
-  /** 고른 가구 오른쪽의 뒤집기 버튼. 좌우 반전. */
   onFlipPlacement: (id: string) => void;
   onLongPressPlacement: (placement: Placement) => void;
   /** 바깥에서 고르게 할 가구. 바뀔 때마다 그 가구를 누른 것처럼 선택한다. */
@@ -95,6 +100,76 @@ interface Props {
   reaction?: RoomReaction | null;
   /** 날씨 창문(dynamicSlot = WEATHER) 밖에 칠할 하늘. 없으면 그림 그대로 그린다. */
   windowSky?: WindowSky;
+  /** 가족의 방(셀)들 — 지금 보는 방(activeCell) 둘레에 벽지·바닥만 그린다 */
+  cells?: CellShell[];
+  activeCell?: CellPos;
+  /** 다른 방을 누르면 그 방으로 옮긴다 */
+  onSelectCell?: (cell: CellPos) => void;
+  /** 꾸미기 중 빈 자리(+)를 누르면 방을 붙인다. 없으면 + 를 그리지 않는다. */
+  onAddCell?: (cell: CellPos) => void;
+  /** 방 하나를 붙이는 값(보석) — 빈 자리 단추에 보석 그림과 함께 적는다 */
+  addCellPrice?: number;
+}
+
+type CellSurface = { imageUrl: string | null; pixelArt?: boolean } | null;
+export type CellShell = {
+  cellX: number;
+  cellY: number;
+  /** 메인 방 — 아이들이 지내는 방 */
+  isMain?: boolean;
+  wallpaper: CellSurface;
+  flooring: CellSurface;
+  placements: Placement[];
+};
+
+/**
+ * 지금 보는 방 둘레에 그릴 것 — 다른 방(셀)과 방을 붙일 빈 자리.
+ * dx·dy 는 지금 보는 방에서 떨어진 셀 거리. 방은 육각형(바닥 + 벽)끼리 맞대 있어 서로 겹치지 않는다.
+ * placements 는 그 방의 가구를 그릴 자리에 맞춘 것 — 둘레 방도 꾸민 그대로 보인다.
+ */
+/** lift 는 지금 보는 방 기준으로 더 내려 그릴 높이 — 꾸미는 방이 떠 있는 만큼 둘레 방은 땅에 남는다 */
+type Neighbor = {
+  cell: CellPos;
+  dx: number;
+  dy: number;
+  lift: number;
+  shell: CellShell;
+  placements: Placement[];
+};
+type CellScene = {
+  others: Neighbor[];
+  slots: { cell: CellPos; dx: number; dy: number; lift: number }[];
+  /** 지금 보는 방이 떠 있는가(꾸미는 중) — 그 방 아래에 그림자를 깐다 */
+  lifted: boolean;
+  /**
+   * 메인 방이 둘레에 있을 때(다른 방을 꾸미는 중) — 아이들은 메인 방에서 지내므로 메인 방을 이 자리(off)에
+   * 아이·엄마·가구까지 살아 있는 그대로 그린다. behind 면 꾸미는 방보다 뒤(윗줄)라 먼저 그린다.
+   */
+  live: {
+    off: { x: number; y: number };
+    placements: Placement[];
+    shell: CellShell;
+    behind: boolean;
+    /** 누르면 이 방으로 옮긴다 — 둘레 방 목록에서 빠지므로 따로 들고 있는다 */
+    cell: CellPos;
+    dx: number;
+    dy: number;
+    lift: number;
+  } | null;
+  key: string;
+};
+
+/**
+ * 꾸미기에서 고른(지금 꾸미는) 방은 바닥에서 이만큼(방 픽셀) 떠 있다 — 아래 땅에 그림자를 깔아 공중에 뜬 것처럼 보인다.
+ * 다른 방과 빈 자리는 땅에 붙어 있어, 어느 방을 꾸미는 중인지 한눈에 보인다. 홈에서는 모두 땅에 있다.
+ */
+const SELECTED_LIFT = 24;
+
+/** 둘레 방·빈 자리의 isoRoom — 셀 거리만큼 옮기고 떠 있는 높이 차이(lift)만큼 내린다 */
+function placedRoom(r: IsoRoom, dx: number, dy: number, lift: number): IsoRoom {
+  const c = cellRoom(r, dx, dy);
+  const at = (p: { x: number; y: number }) => ({ x: p.x, y: p.y + lift });
+  return { cx: c.cx, back: at(c.back), left: at(c.left), right: at(c.right), front: at(c.front) };
 }
 
 export interface RoomReaction {
@@ -171,13 +246,17 @@ export default function PixelScreen(props: Props) {
     placements,
     editing,
     onMovePlacement,
-    onRotatePlacement,
     onFlipPlacement,
     onLongPressPlacement,
     focusId = null,
     onPet,
     reaction,
     windowSky,
+    cells,
+    activeCell,
+    onSelectCell,
+    onAddCell,
+    addCellPrice = 0,
   } = props;
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -315,6 +394,92 @@ export default function PixelScreen(props: Props) {
     preloadSprites([wallpaperUrl, flooringUrl, ...ISO_ASSETS]);
   }, [wallpaperUrl, flooringUrl, wallpaperPixelArt, flooringPixelArt]);
 
+  // 빈 자리 단추에 적는 값. 렌더 루프가 ref 로 읽는다(보석 그림도 미리 받아 둔다).
+  const addCellPriceRef = useRef(addCellPrice);
+  useEffect(() => {
+    addCellPriceRef.current = addCellPrice;
+    preloadSprites([GEM_ICON], () => setSpritesLoaded((n) => n + 1));
+  }, [addCellPrice]);
+
+  // 둘레 방과 빈 자리. 렌더 루프·손가락 처리가 ref 로 읽는다.
+  const cellSceneRef = useRef<CellScene>({ others: [], slots: [], lifted: false, live: null, key: '' });
+  const ax = activeCell?.x ?? 0;
+  const ay = activeCell?.y ?? 0;
+  const adding = editing && !!onAddCell;
+  useEffect(() => {
+    const list = cells ?? [];
+    const lifted = editing;
+    const activeLift = lifted ? SELECTED_LIFT : 0;
+    const others = list
+      .filter((c) => c.cellX !== ax || c.cellY !== ay)
+      .map((c) => ({
+        cell: { x: c.cellX, y: c.cellY },
+        dx: c.cellX - ax,
+        dy: c.cellY - ay,
+        lift: activeLift,
+        shell: c,
+        placements: c.placements.filter(isPixelSprite).map((p) => fitToRoom(p, offsetX)),
+      }))
+      // 뒤(화면 위)에 있는 줄부터 — 키 큰 가구가 윗줄 방에 걸쳐도 앞줄이 위에 그려진다
+      .sort((a, b) => a.dy - b.dy);
+    const taken = [...list.map((c) => ({ x: c.cellX, y: c.cellY })), { x: ax, y: ay }];
+    const slots = adding
+      ? openCells(taken).map((c) => ({ cell: c, dx: c.x - ax, dy: c.y - ay, lift: activeLift }))
+      : [];
+    const main = others.find((o) => o.shell.isMain);
+    const live = main
+      ? {
+          off: { x: cellOffset(main.dx, main.dy).x, y: cellOffset(main.dx, main.dy).y + main.lift },
+          placements: main.placements,
+          shell: main.shell,
+          behind: main.dy < 0,
+          cell: main.cell,
+          dx: main.dx,
+          dy: main.dy,
+          lift: main.lift,
+        }
+      : null;
+    cellSceneRef.current = {
+      // 메인 방은 살아 있는 그대로 따로 그린다
+      others: others.filter((o) => o !== main),
+      slots,
+      lifted,
+      live,
+      key: [
+        ax,
+        ay,
+        lifted,
+        ...others.map(
+          (o) =>
+            `${o.dx},${o.dy},${o.lift},${o.shell.wallpaper?.imageUrl},${o.shell.flooring?.imageUrl},` +
+            o.placements.map((p) => `${p.id}:${p.tileX}:${p.tileY}:${p.flipX}:${p.facing}:${p.scale}`).join(';'),
+        ),
+        ...slots.map((c) => `+${c.dx},${c.dy}`),
+      ].join('|'),
+    };
+    preloadSprites(
+      others.flatMap((o) => [
+        o.shell.wallpaper?.imageUrl ?? null,
+        o.shell.flooring?.imageUrl ?? null,
+        ...o.shell.placements.flatMap((p) => [p.imageUrl, p.sideImageUrl ?? null, p.backImageUrl ?? null]),
+      ]),
+      () => setSpritesLoaded((n) => n + 1),
+    );
+  }, [cells, ax, ay, adding, editing, offsetX, spritesLoaded]);
+
+  // 다른 방으로 옮기면 그 방을 화면 가운데로 — 확대 단계는 그대로 둔다
+  const [lastCell, setLastCell] = useState(`${ax},${ay}`);
+  if (lastCell !== `${ax},${ay}`) {
+    setLastCell(`${ax},${ay}`);
+    if (size && view) setView(centerView(view.n, size));
+  }
+  // 꾸미기를 시작하거나 끝내면 첫 화면(메인 방이 가운데, 기본 확대)으로 — 메인 방이 늘 먼저 보이게
+  const [lastEditing, setLastEditing] = useState(editing);
+  if (lastEditing !== editing) {
+    setLastEditing(editing);
+    if (size) setView(homeView(size));
+  }
+
   // 화면 크기와 상태바 높이를 잰다. 방을 어디에 얼마나 크게 보일지는 카메라(view)가 정한다.
   //
   // 상태바 높이는 앱(WKWebView·안드로이드 WebView)에서 첫 화면 때 0 이었다가 나중에 제 값이 되기도 한다.
@@ -406,14 +571,17 @@ export default function PixelScreen(props: Props) {
       const cached = actorCache.get(k.id);
       if (cached && cached.key === key) {
         const a = cached.actor;
-        a.x = keep(a.x, x0, x1);
-        a.y = keep(a.y, y0, y1);
-        a.tx = keep(a.tx, x0, x1);
-        a.ty = keep(a.ty, y0, y1);
+        // 사각형 안으로 당긴 뒤 바닥 마름모 안으로 한 번 더 — 사각형 귀퉁이는 방 밖이다
+        ({ x: a.x, y: a.y } = keepOnFloor(L.walk, keep(a.x, x0, x1), keep(a.y, y0, y1)));
+        ({ x: a.tx, y: a.ty } = keepOnFloor(L.walk, keep(a.tx, x0, x1), keep(a.ty, y0, y1)));
         return a;
       }
-      const x = x0 + band * (i + 0.2 + Math.random() * 0.6);
-      const y = y0 + (y1 - y0) * (0.2 + Math.random() * 0.6);
+      // 시작 자리 — 가로 구간을 나눠 고르고 바닥 마름모 안으로 당긴다(사각형 귀퉁이에서 시작하면 방 밖에 앉아 있다)
+      const { x, y } = keepOnFloor(
+        L.walk,
+        x0 + band * (i + 0.2 + Math.random() * 0.6),
+        y0 + (y1 - y0) * (0.2 + Math.random() * 0.6),
+      );
       // 다 같이 한꺼번에 움직이면 군무처럼 보인다. 첫 행동 선택을 아이마다 어긋나게 둔다.
       const actor = createActor(k.months, k.gender, x, y, performance.now() + i * 700 + Math.random() * 1500);
       actorCache.set(k.id, { key, actor });
@@ -435,6 +603,8 @@ export default function PixelScreen(props: Props) {
      */
     const props = propCache;
     const world: World = { bounds: L.walk, spots: [], props: [], novel: new Set() };
+    /** 아이들이 지내는 방(메인 방)의 가구 — 다른 방을 꾸미는 중이면 둘레에 있는 메인 방의 가구다 */
+    const livePlacements = () => cellSceneRef.current.live?.placements ?? placementsRef.current;
     const syncWorld = (now: number) => {
       const seen = firstSeenRef.current ?? new Map<string, number>();
       const fresh = !firstSeenRef.current;
@@ -442,7 +612,7 @@ export default function PixelScreen(props: Props) {
       const spots: Spot[] = [];
       const live: Prop[] = [];
       world.novel.clear();
-      for (const p of placementsRef.current) {
+      for (const p of livePlacements()) {
         if (!seen.has(p.id)) seen.set(p.id, fresh ? 0 : now);
         if (now - seen.get(p.id)! < NOVEL_MS && seen.get(p.id)! > 0) world.novel.add(p.id);
         const aff = affordancesOf(p);
@@ -698,6 +868,7 @@ export default function PixelScreen(props: Props) {
         v.y,
         idOf(placementsRef.current),
         idOf(slotsRef.current),
+        cellSceneRef.current.key,
         idOf(windowSkyRef.current),
         spriteVersion,
         editingRef.current,
@@ -710,7 +881,11 @@ export default function PixelScreen(props: Props) {
       }
       for (const { prop } of props.values()) parts.push(prop.x, prop.y, prop.flip, prop.roll);
       // 창문 하늘은 150ms 마다 구름·비가 움직인다
-      if (placementsRef.current.some((p) => p.category === 'WINDOW' || p.dynamicSlot === 'WEATHER')) {
+      if (
+        [...placementsRef.current, ...livePlacements()].some(
+          (p) => p.category === 'WINDOW' || p.dynamicSlot === 'WEATHER',
+        )
+      ) {
         parts.push(Math.floor(now / 150));
       }
       return parts.join('|');
@@ -761,20 +936,61 @@ export default function PixelScreen(props: Props) {
 
       const slots = slotsRef.current;
 
+      // 둘레 방(셀) — 벽지·바닥·가구까지 꾸민 그대로. 아이는 없어 가구를 놓은 순서대로만 그린다.
+      // 방 자리만큼 옮겨 그리면 지금 보는 방과 같은 좌표(칸 좌표·도트 격자)를 그대로 쓸 수 있다.
+      const cellScene = cellSceneRef.current;
+      const surface = (s: CellSurface) => (s?.imageUrl ? { url: s.imageUrl, pixelArt: s.pixelArt ?? false } : null);
+      const cellClock = new Date();
+      const cellSky = phaseAtHour(hourOverride ?? cellClock.getHours() + cellClock.getMinutes() / 60);
+      for (const o of cellScene.others) {
+        const off = cellOffset(o.dx, o.dy);
+        ctx.save();
+        ctx.translate(off.x, off.y + o.lift);
+        drawIsoRoom(ctx, room, getSprite, surface(o.shell.wallpaper), surface(o.shell.flooring));
+        drawStillFurniture(ctx, room, L.offsetX, o.placements, cellSky, now);
+        ctx.restore();
+      }
+      for (const c of cellScene.slots) drawOpenCell(ctx, placedRoom(room, c.dx, c.dy, c.lift), addCellPriceRef.current);
+      if (cellScene.lifted) drawFloatShadow(ctx, placedRoom(room, 0, 0, SELECTED_LIFT));
+
       // 쿼터뷰 방 — 벽 두 면·바닥에 고른 벽지·바닥재 무늬를 1:1 로 깐다(면마다 밝기가 다르다). 방 밖은 비워 둔다.
-      drawIsoRoom(
-        ctx,
-        room,
-        getSprite,
-        slots.wallpaperUrl ? { url: slots.wallpaperUrl, pixelArt: slots.wallpaperPixelArt } : null,
-        slots.flooringUrl ? { url: slots.flooringUrl, pixelArt: slots.flooringPixelArt } : null,
-      );
+      const drawRoomShell = () =>
+        drawIsoRoom(
+          ctx,
+          room,
+          getSprite,
+          slots.wallpaperUrl ? { url: slots.wallpaperUrl, pixelArt: slots.wallpaperPixelArt } : null,
+          slots.flooringUrl ? { url: slots.flooringUrl, pixelArt: slots.flooringPixelArt } : null,
+        );
+      // 다른 방을 꾸미는 중 — 꾸미는 방은 가구만 놓인 그대로 그리고, 아이들이 있는 메인 방은 그 자리로 옮겨 아래를 그대로 그린다.
+      // 앞뒤가 맞게 메인 방이 뒤(윗줄)에 있으면 꾸미는 방을 나중에, 아니면 먼저 그린다.
+      const live = cellScene.live;
+      const drawEdited = () => {
+        drawRoomShell();
+        drawStillFurniture(
+          ctx,
+          room,
+          L.offsetX,
+          placementsRef.current,
+          cellSky,
+          now,
+          dragIdRef.current ?? selectedRef.current,
+        );
+      };
+      if (live) {
+        if (!live.behind) drawEdited();
+        ctx.save();
+        ctx.translate(live.off.x, live.off.y);
+        drawIsoRoom(ctx, room, getSprite, surface(live.shell.wallpaper), surface(live.shell.flooring));
+      } else {
+        drawRoomShell();
+      }
       // 발밑 먼지 — 바닥 높이라 가구·아기보다 먼저 그린다
       dust.draw(ctx, now, ART, gridX, gridY);
 
       /**
        * 그리기 순서.
-       *   가구끼리는 나중에 놓은(옮긴) 것이 위 — 꾸미는 사람이 겹쳐 놓은 그대로 보인다.
+       *   가구끼리는 바닥에서 뒤(화면 위)에 놓인 것부터 — 앞쪽 가구가 뒤쪽 가구를 가린다(drawOrder).
        *   아기·공·보행기는 겹친 가구와 발 위치로 앞뒤를 정한다. 가구 아랫변이 발보다 앞(화면 아래)이면
        *   그 가구가 아기를 가리므로 그 가구 바로 앞 순서에 끼워 넣는다.
        *   러그는 밟고 지나가는 것이라 항상 맨 아래.
@@ -783,12 +999,12 @@ export default function PixelScreen(props: Props) {
       const overlap = (a: Rect, b: Rect) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
       const furniture: { id: string; base: number; rect: Rect; draw: () => void }[] = [];
       const dynamics: { depth: number; rect: Rect; after?: string; draw: () => void }[] = [];
-      const all = placementsRef.current;
+      const all = livePlacements();
       // 창밖 시간대 — 밤·노을은 창문 하늘로만 보여 준다(확인용 ?hour= 도 먹는다)
       const clock = new Date();
       const hourNow = hourOverride ?? clock.getHours() + clock.getMinutes() / 60;
       const skyPhase = phaseAtHour(hourNow);
-      const ordered = [...all.filter((p) => p.category === 'RUG'), ...all.filter((p) => p.category !== 'RUG')];
+      const ordered = drawOrder(all);
       // 아이 몸이 차지하는 자리(그림 칸보다 좁게 — 머리부터 발까지). 앞쪽 가구가 이 자리를 덮으면 그 가구를 흐리게 한다.
       // 스타듀밸리처럼 캐릭터를 가리는 앞쪽 물체만 반투명해져, 가구 뒤로 간 아이가 사라지지 않는다.
       const bodies = babies
@@ -858,25 +1074,21 @@ export default function PixelScreen(props: Props) {
           base: p.category === 'RUG' ? -Infinity : base,
           rect,
           draw: () => {
-            if (shadow) drawFootShadow(ctx, px0 + frame.fx, py0 + frame.fy, frame.toLeft, frame.toRight);
+            // 고르거나 옮기는 가구는 자리(바닥 발자국·벽에 건 자리)를 칠하고 그림을 띄운다
+            const lift = dragging ? drawPickedBase(ctx, !!wall, px0, py0, frame, rect) : 0;
+            if (shadow && !dragging) drawFootShadow(ctx, px0 + frame.fx, py0 + frame.fy, frame.toLeft, frame.toRight);
             ctx.globalAlpha = alpha;
             if (img) {
               // 도트 그림은 그대로 찍는다. 오른쪽 벽에 건 것은 왼쪽 벽용 그림을 뒤집는다.
               const flip = wall ? (wall === 'R') !== p.flipX : p.flipX;
               const at = pixelOrigin(room, img, p, px0, py0, frame.fx, frame.fy, flip);
-              drawFlipped(ctx, img, at.left, at.top, img.width / ART, flip, img.height / ART);
+              drawFlipped(ctx, img, at.left, at.top - lift, img.width / ART, flip, img.height / ART);
             } else {
               // 그림이 아직 없거나 못 불러온 가구. 자리는 보여줘야 옮길 수 있다.
               ctx.fillStyle = 'rgba(122,90,54,.35)';
               ctx.fillRect(px0, py0, pw, ph);
             }
             ctx.globalAlpha = 1;
-            // 고르거나 옮기는 가구는 흰 테두리로 표시한다(겹쳐 놓아도 된다)
-            if (dragging) {
-              ctx.strokeStyle = '#FFFBEF';
-              ctx.lineWidth = 1;
-              ctx.strokeRect(px0 + 0.5, py0 + 0.5, pw - 1, ph - 1);
-            }
           },
         });
       }
@@ -1008,6 +1220,11 @@ export default function PixelScreen(props: Props) {
         });
         ctx.globalAlpha = 1;
       }
+
+      if (live) {
+        ctx.restore();
+        if (live.behind) drawEdited();
+      }
     };
 
     schedule();
@@ -1048,7 +1265,8 @@ export default function PixelScreen(props: Props) {
   const zoomStep = (dir: 1 | -1, px: number, py: number) => {
     const v = viewRef.current;
     if (!v || !size) return;
-    const levels = zoomLevels(size);
+    const box = sceneBox(size.offsetX, cellSceneRef.current);
+    const levels = zoomLevels(size, box, true);
     const i = levels.findIndex((n) => Math.abs(n - v.n) < 1e-6);
     const n = levels[Math.min(levels.length - 1, Math.max(0, (i < 0 ? 0 : i) + dir))];
     if (n === v.n) return;
@@ -1056,7 +1274,7 @@ export default function PixelScreen(props: Props) {
     const s1 = scaleOf(n, size.dpr);
     const wx = v.x + px / s0;
     const wy = v.y + py / s0;
-    setView(clampView({ n, x: wx - px / s1, y: wy - py / s1 }, size));
+    setView(clampView({ n, x: wx - px / s1, y: wy - py / s1 }, size, box));
   };
 
   // 마우스 휠·트랙패드 집기로도 확대·축소한다. React 의 onWheel 은 기본 동작(페이지 확대)을 못 막아 직접 단다.
@@ -1124,6 +1342,26 @@ export default function PixelScreen(props: Props) {
     return null;
   };
 
+  /** 그 지점의 다른 방·빈 자리를 누르면 할 일. 지금 보는 방 안이면 없다. */
+  const cellTapAt = (L: Layout, nx: number, ny: number): (() => void) | null => {
+    const room = isoRoom(L.offsetX);
+    if (hitsRoom(room, nx, ny, true)) return null;
+    const { others, slots } = cellSceneRef.current;
+    if (onAddCell) {
+      for (const c of slots) if (hitsRoom(placedRoom(room, c.dx, c.dy, c.lift), nx, ny, true)) return () => onAddCell(c.cell);
+    }
+    if (onSelectCell) {
+      // 아이들이 있는 메인 방(따로 그린다)
+      const live = cellSceneRef.current.live;
+      if (live && hitsRoom(placedRoom(room, live.dx, live.dy, live.lift), nx, ny, true)) return () => onSelectCell(live.cell);
+      // 앞(화면 아래)에 그려진 방부터
+      for (const o of [...others].reverse()) {
+        if (hitsRoom(placedRoom(room, o.dx, o.dy, o.lift), nx, ny, true)) return () => onSelectCell(o.cell);
+      }
+    }
+    return null;
+  };
+
   const clearLongPress = () => {
     if (longPressRef.current) clearTimeout(longPressRef.current);
     longPressRef.current = null;
@@ -1169,10 +1407,16 @@ export default function PixelScreen(props: Props) {
       return;
     }
 
+    // 지금 보는 방 밖 — 다른 방을 누르면 그 방으로 옮기고, 빈 자리(+)를 누르면 방을 붙인다(떼는 순간에)
+    const cellTap = cellTapAt(L, nx, ny);
     if (editing) {
       // 빈 곳을 누르면 선택을 푼다. 끌면 화면을 옮긴다.
       setSelectedId(null);
-      startPan(e, null);
+      startPan(e, cellTap);
+      return;
+    }
+    if (cellTap) {
+      startPan(e, cellTap);
       return;
     }
     // 아기를 누르면 꾹 누를 때 들어 올린다. 짧게 떼면 쓰다듬기(떼는 순간에).
@@ -1231,7 +1475,11 @@ export default function PixelScreen(props: Props) {
       pan.moved = true;
       const v = viewRef.current;
       const s = scaleOf(v.n, size.dpr);
-      const next = clampView({ n: v.n, x: pan.vx - dx / s, y: pan.vy - dy / s }, size);
+      const next = clampView(
+        { n: v.n, x: pan.vx - dx / s, y: pan.vy - dy / s },
+        size,
+        sceneBox(size.offsetX, cellSceneRef.current),
+      );
       if (next.x !== v.x || next.y !== v.y) setView(next);
       return;
     }
@@ -1341,14 +1589,11 @@ export default function PixelScreen(props: Props) {
             <TransformControls
               left={toCss(view, size, selectedRect!.x0, 'x')}
               right={toCss(view, size, selectedRect!.x1, 'x')}
-              top={toCss(view, size, selectedRect!.y0, 'y')}
+              // 고른 가구는 띄워 그린다 — 버튼도 띄운 높이만큼 올린다
+              top={toCss(view, size, selectedRect!.y0 - (isWallItem(selected) ? 0 : PICK_LIFT), 'y')}
               bottom={toCss(view, size, selectedRect!.y1, 'y')}
-              // 상단 카드·상태바에 가리는 높이면 돌리기 버튼을 가구 아래에 띄운다
+              // 상단 카드·상태바에 가리는 높이면 뒤집기 버튼을 가구 아래에 띄운다
               below={toCss(view, size, selectedRect!.y0, 'y') < size.safeTop + 120}
-              // 화면 오른쪽 끝(꾸미기 메뉴 쪽)에 붙으면 뒤집기 버튼을 왼쪽에 띄운다
-              flipOnLeft={toCss(view, size, selectedRect!.x1, 'x') > size.viewW - 140}
-              canTurn={!!nextTurn(selected)}
-              onRotate={() => onRotatePlacement(selected.id)}
               onFlip={() => onFlipPlacement(selected.id)}
             />
           )}
@@ -1483,25 +1728,153 @@ function toCss(v: View, size: ViewSize, w: number, axis: 'x' | 'y') {
   return (w - (axis === 'x' ? v.x : v.y)) * scaleOf(v.n, size.dpr);
 }
 
+type Box = { x0: number; x1: number; y0: number; y1: number };
+
 /** 방이 차지하는 상자(벽 두께·바닥 판 포함, 방 픽셀) */
-function roomBox(offsetX: number) {
-  const r = isoRoom(offsetX);
+function boxOf(r: IsoRoom): Box {
   return { x0: r.left.x - 4, x1: r.right.x + 4, y0: r.back.y - WALL_H - 4, y1: r.front.y + 4 };
 }
 
+function roomBox(offsetX: number) {
+  return boxOf(isoRoom(offsetX));
+}
+
+/** 지금 보는 방과 둘레 방·빈 자리까지 담는 상자 — 끌어서 둘레 방을 볼 수 있게 카메라를 여기까지 놓아준다 */
+function sceneBox(offsetX: number, scene: CellScene): Box {
+  const r = isoRoom(offsetX);
+  const b = boxOf(r);
+  // 메인 방(live)은 둘레 방 목록에서 빠져 있어 따로 넣는다
+  for (const c of [...scene.others, ...scene.slots, ...(scene.live ? [scene.live] : [])]) {
+    const o = boxOf(placedRoom(r, c.dx, c.dy, c.lift + SELECTED_LIFT));
+    b.x0 = Math.min(b.x0, o.x0);
+    b.x1 = Math.max(b.x1, o.x1);
+    b.y0 = Math.min(b.y0, o.y0);
+    b.y1 = Math.max(b.y1, o.y1);
+  }
+  return b;
+}
+
+/**
+ * 떠 있는 방의 그림자 — 땅(r)에 바닥 마름모 모양으로 깐다. 가운데는 진하고 가장자리는 옅게 두 겹으로 칠해
+ * 도트 화풍에서 흐린 그림자처럼 보이게 한다.
+ */
+function drawFloatShadow(ctx: CanvasRenderingContext2D, r: IsoRoom) {
+  const cy = (r.back.y + r.front.y) / 2;
+  const diamond = (k: number) => {
+    ctx.beginPath();
+    ctx.moveTo(r.cx, cy + (r.back.y - cy) * k);
+    ctx.lineTo(r.cx + (r.right.x - r.cx) * k, cy);
+    ctx.lineTo(r.cx, cy + (r.front.y - cy) * k);
+    ctx.lineTo(r.cx + (r.left.x - r.cx) * k, cy);
+    ctx.closePath();
+    ctx.fill();
+  };
+  ctx.fillStyle = 'rgba(40, 52, 72, 0.14)';
+  diamond(1.02);
+  ctx.fillStyle = 'rgba(40, 52, 72, 0.16)';
+  diamond(0.88);
+  ctx.fillStyle = 'rgba(40, 52, 72, 0.12)';
+  diamond(0.7);
+}
+
+/** 빈 자리 단추에 그리는 보석 그림(보석함·꾸미기와 같은 그림) */
+const GEM_ICON = '/icons/gem.svg';
+
+/** 방을 붙일 수 있는 빈 자리 — 방 윤곽(육각형) 점선과 가운데 [보석 값] */
+function drawOpenCell(ctx: CanvasRenderingContext2D, r: IsoRoom, price: number) {
+  const hex = roomHex(r);
+  const cy = (hex[0].y + hex[3].y) / 2;
+  ctx.save();
+  ctx.beginPath();
+  hex.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(48, 120, 201, 0.10)';
+  ctx.fill();
+  ctx.setLineDash([6, 4]);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(48, 120, 201, 0.7)';
+  ctx.stroke();
+  ctx.restore();
+
+  // 값 — [보석그림 100]. 테두리 없이 빈 자리 가운데에 적는다(자리 전체를 누르면 된다).
+  ctx.save();
+  ctx.font = '16px Galmuri11Fig, Galmuri11, monospace';
+  const label = String(price);
+  const textW = Math.ceil(ctx.measureText(label).width);
+  const gemW = 18;
+  const gemH = 15;
+  const gap = 4;
+  const x0 = Math.round(r.cx - (gemW + gap + textW) / 2);
+  const gem = getSprite(GEM_ICON);
+  // 보석 그림 — 아직 못 받았으면 값만 보인다(다음 프레임에 그려진다)
+  if (gem?.naturalWidth) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(gem, x0, Math.round(cy - gemH / 2), gemW, gemH);
+  }
+  ctx.fillStyle = '#3078C9';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x0 + gemW + gap, cy + 1);
+  ctx.restore();
+}
+/**
+ * 둘레 방의 가구 — 아이가 없어 가리기·흐리기 없이 놓은 순서대로(러그는 맨 아래) 찍는다.
+ * 그리는 방법은 렌더 루프의 가구 그리기와 같다(틀 아랫변 맞춤, 도트 격자 맞춤, 오른쪽 벽은 뒤집기).
+ */
+function drawStillFurniture(
+  ctx: CanvasRenderingContext2D,
+  room: IsoRoom,
+  offsetX: number,
+  list: Placement[],
+  phase: ReturnType<typeof phaseAtHour>,
+  now: number,
+  /** 고르거나 옮기는 가구 — 자리를 칠하고 그림을 띄운다 */
+  pickedId: string | null = null,
+) {
+  const ordered = drawOrder(list);
+  for (const p of ordered) {
+    const frame = frameOf(p);
+    const px0 = offsetX + p.tileX * TILE;
+    const py0 = p.tileY * TILE + frame.ph - frame.dh;
+    const src = imageOf(p);
+    const isWindow = p.category === 'WINDOW' || p.dynamicSlot === 'WEATHER';
+    const img = !src
+      ? null
+      : isWindow
+        ? getPixelWindowSprite(src, { condition: 'clear', phase }, Math.floor(now / 150))
+        : getPixelSprite(src);
+    if (!img) continue;
+    const wall = isWallItem(p) ? wallOf(p, px0, room.cx) : null;
+    const picked = p.id === pickedId;
+    const rect = { x0: px0, y0: py0, x1: px0 + frame.pw, y1: py0 + frame.dh };
+    const lift = picked ? drawPickedBase(ctx, !!wall, px0, py0, frame, rect) : 0;
+    if (!picked && p.category !== 'RUG' && !wall) drawFootShadow(ctx, px0 + frame.fx, py0 + frame.fy, frame.toLeft, frame.toRight);
+    const flip = wall ? (wall === 'R') !== p.flipX : p.flipX;
+    const at = pixelOrigin(room, img, p, px0, py0, frame.fx, frame.fy, flip);
+    drawFlipped(ctx, img, at.left, at.top - lift, img.width / ART, flip, img.height / ART);
+  }
+}
 /**
  * 확대 단계 — 하보처럼 몇 단계로 나눈다. 단계마다 그림 픽셀 하나가 기기 픽셀 정수 개라 어느 단계든 도트가 또렷하다.
  * 첫 단계는 방 전체가 화면 폭에 들어가는 가장 큰 정수, 그 위로는 1씩 — 하보 기본(그림 1픽셀 = 화면 1포인트)까지는 꼭 들어간다.
  * 기기 픽셀이 성긴 화면(데스크톱 1배)은 정수 1 도 넘쳐서 첫 단계만 소수로 줄여 보인다.
  */
-function zoomLevels(size: ViewSize) {
+function zoomLevels(size: ViewSize, scene?: Box, between = false) {
   const b = roomBox(size.offsetX);
   const fit = (size.viewW * size.dpr) / ((b.x1 - b.x0) * ART);
   const base = Math.floor(fit);
   const top = Math.max(habboZoom(size), base * 2, 2);
   const levels = base < 1 ? [fit] : [];
   for (let n = Math.max(1, base); n <= top; n++) levels.push(n);
-  return levels;
+  // 둘레 방·빈 자리까지 한눈에 보는 단계 — 정수배가 아니라 도트가 조금 고르지 않지만 전체를 훑어보는 용도다
+  if (scene) {
+    // 양옆에 조금 여유를 둔다(방 끝이 화면 끝에 붙지 않게)
+    const all = (size.viewW * size.dpr * 0.9) / ((scene.x1 - scene.x0) * ART);
+    if (all < levels[0] * 0.9) levels.unshift(all);
+  }
+  if (!between) return levels;
+  // 손으로 확대·축소할 때는 단계 사이 중간값도 거친다 — 정수배만 쓰면 한 번에 너무 크게 바뀐다.
+  // 중간 단계는 그림 픽셀 하나가 기기 픽셀 정수 개가 아니라 도트 굵기가 조금 고르지 않다(첫 화면은 정수배 그대로).
+  return levels.flatMap((n, i) => (i ? [(levels[i - 1] + n) / 2, n] : [n]));
 }
 
 /** 하보 기본 배율 — 그림 1픽셀이 화면 1포인트(CSS px). 아이폰(기기 픽셀 3배)이면 3. */
@@ -1513,9 +1886,9 @@ function habboZoom(size: ViewSize) {
  * 카메라를 방 안으로 당긴다. 방이 화면(위 카드·아래 탭바 사이)보다 작으면 그 가운데에 두고,
  * 크면 방 끝이 화면 끝(여백 PAN_PAD)까지만 오게 한다.
  */
-function clampView(v: View, size: ViewSize): View {
+function clampView(v: View, size: ViewSize, box: Box = roomBox(size.offsetX)): View {
   const s = scaleOf(v.n, size.dpr);
-  const b = roomBox(size.offsetX);
+  const b = box;
   const top = size.safeTop + TOP_UI;
   const bottom = size.viewH - Math.max(BOTTOM_UI, size.safeBottom + 80);
   const axis = (pos: number, lo: number, hi: number, from: number, to: number) => {
@@ -1526,6 +1899,15 @@ function clampView(v: View, size: ViewSize): View {
     return Math.min(Math.max(pos, min), max);
   };
   return { n: v.n, x: axis(v.x, b.x0, b.x1, 0, size.viewW), y: axis(v.y, b.y0, b.y1, top, Math.max(top + 1, bottom)) };
+}
+
+/** 확대 단계 n 에서 지금 보는 방을 화면(위 카드·아래 탭바 사이) 가운데에 */
+function centerView(n: number, size: ViewSize): View {
+  const s = scaleOf(n, size.dpr);
+  const r = isoRoom(size.offsetX);
+  const top = size.safeTop + TOP_UI;
+  const bottom = size.viewH - Math.max(BOTTOM_UI, size.safeBottom + 80);
+  return clampView({ n, x: r.cx - size.viewW / 2 / s, y: (r.back.y + r.front.y) / 2 - (top + bottom) / 2 / s }, size);
 }
 
 /**
@@ -1539,13 +1921,7 @@ function homeView(size: ViewSize): View {
   const roomW = (b.x1 - b.x0) * ART;
   let n = levels[0];
   for (const l of levels) if (l <= habboZoom(size) && (roomW * l) / size.dpr <= size.viewW * 2) n = l;
-  const s = scaleOf(n, size.dpr);
-  const r = isoRoom(size.offsetX);
-  const top = size.safeTop + TOP_UI;
-  const bottom = size.viewH - Math.max(BOTTOM_UI, size.safeBottom + 80);
-  const cx = r.cx;
-  const cy = (r.back.y + r.front.y) / 2;
-  return clampView({ n, x: cx - size.viewW / 2 / s, y: cy - (top + bottom) / 2 / s }, size);
+  return centerView(n, size);
 }
 
 /** 쓰다듬을 때 떠오르는 하트(도트 그림) — # 바탕 · w 광택 · o 그늘 */
@@ -1668,6 +2044,63 @@ function railHeight(img: HTMLCanvasElement, backY: number) {
  * 도트 가구의 바닥 그림자 — 하보처럼 발자국 마름모를 옅게 깐다(그림을 재지 않는다).
  * (fx, fy) 는 발자국 앞 꼭짓점, toLeft·toRight 는 거기서 왼쪽·오른쪽 꼭짓점까지 가로 거리.
  */
+/**
+ * 가구를 그리는 순서 — 러그(밟고 지나가는 것) → 벽에 건 것 → 바닥 가구는 발자국 앞 꼭짓점이 뒤(화면 위)인 것부터.
+ * 놓은 순서대로 그리면 나중에 뒤쪽에 놓은 가구가 앞쪽 가구 위에 그려진다. 앞뒤가 같으면 놓은 순서를 따른다.
+ */
+function drawOrder(list: Placement[]) {
+  const group = (p: Placement) => (p.category === 'RUG' ? 0 : isWallItem(p) ? 1 : 2);
+  // 발자국 앞 꼭짓점의 y — 렌더 루프의 base 와 같은 값(칸 좌표만 쓰므로 offsetX 와 무관)
+  const depth = (p: Placement) => {
+    const f = frameOf(p);
+    return p.tileY * TILE + f.ph - f.dh + f.fy;
+  };
+  return list
+    .map((p, i) => ({ p, i, g: group(p), d: group(p) === 2 ? depth(p) : 0 }))
+    .sort((a, b) => a.g - b.g || a.d - b.d || a.i - b.i)
+    .map((x) => x.p);
+}
+
+/** 고른 가구를 바닥에서 띄우는 높이(방 픽셀). 벽에 건 것은 띄우지 않는다. */
+const PICK_LIFT = 8;
+
+/**
+ * 고르거나 옮기는 가구의 자리 표시 — 띄운 그림 아래 바닥 발자국(마름모)을 파랗게 칠하고 테두리를 두른다.
+ * 벽에 건 것은 그림이 걸린 자리를 칠한다. 그림을 얼마나 띄울지 돌려준다.
+ */
+function drawPickedBase(
+  ctx: CanvasRenderingContext2D,
+  onWall: boolean,
+  px0: number,
+  py0: number,
+  frame: { fx: number; fy: number; toLeft: number; toRight: number },
+  rect: { x0: number; y0: number; x1: number; y1: number },
+) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(48, 120, 201, 0.28)';
+  ctx.strokeStyle = '#3078C9';
+  ctx.lineWidth = 1;
+  if (onWall) {
+    ctx.fillRect(rect.x0, rect.y0, rect.x1 - rect.x0, rect.y1 - rect.y0);
+    ctx.strokeRect(rect.x0 + 0.5, rect.y0 + 0.5, rect.x1 - rect.x0 - 1, rect.y1 - rect.y0 - 1);
+    ctx.restore();
+    return 0;
+  }
+  const fx = px0 + frame.fx;
+  const fy = py0 + frame.fy;
+  const { toLeft, toRight } = frame;
+  ctx.beginPath();
+  ctx.moveTo(fx, fy);
+  ctx.lineTo(fx - toLeft, fy - toLeft / 2);
+  ctx.lineTo(fx + toRight - toLeft, fy - (toLeft + toRight) / 2);
+  ctx.lineTo(fx + toRight, fy - toRight / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  return PICK_LIFT;
+}
+
 function drawFootShadow(ctx: CanvasRenderingContext2D, fx: number, fy: number, toLeft: number, toRight: number) {
   ctx.save();
   ctx.fillStyle = 'rgba(70,45,30,0.16)';
@@ -1736,10 +2169,7 @@ function opaqueNear(r: ReturnType<typeof drawnRect>, nx: number, ny: number, slo
 const BOX = 'bg-[#FDFDFE] border border-[#121212] rounded-[4px]';
 
 /**
- * 고른 가구의 선택 창에 붙는 버튼 두 개.
- *   위쪽 가운데 — 돌리기. 왼쪽 ↔ 오른쪽 그림.
- *     옆·뒷모습 그림이 없는 가구도 버튼은 보이되 흐리게 막아 둔다(어드민에서 그림을 올리면 돌아간다).
- *   오른쪽 가운데 — 뒤집기(좌우 반전).
+ * 고른 가구의 선택 창 위쪽 가운데에 붙는 뒤집기(좌우 반전) 버튼.
  * left·right·top·bottom 은 방 무대 안의 CSS 좌표(가구 선택 창의 네 변).
  */
 function TransformControls({
@@ -1748,9 +2178,6 @@ function TransformControls({
   top,
   bottom,
   below,
-  flipOnLeft,
-  canTurn,
-  onRotate,
   onFlip,
 }: {
   left: number;
@@ -1758,42 +2185,22 @@ function TransformControls({
   top: number;
   bottom: number;
   below: boolean;
-  flipOnLeft: boolean;
-  canTurn: boolean;
-  onRotate: () => void;
   onFlip: () => void;
 }) {
-  const btn = `${BOX} absolute z-10 size-[36px] flex items-center justify-center text-[18px] leading-none text-[#121212] active:translate-y-px`;
   return (
-    <>
-      <button
-        type="button"
-        onClick={onRotate}
-        disabled={!canTurn}
-        aria-label={canTurn ? '가구 방향 돌리기' : '옆모습·뒷모습 그림이 없어 돌릴 수 없는 가구'}
-        className={`${btn} disabled:opacity-40 disabled:active:translate-y-0`}
-        style={{
-          left: (left + right) / 2,
-          top: below ? bottom : top,
-          transform: below ? 'translate(-50%, 8px)' : 'translate(-50%, calc(-100% - 8px))',
-        }}
-      >
-        <span aria-hidden>↻</span>
-      </button>
-      <button
-        type="button"
-        onClick={onFlip}
-        aria-label="가구 좌우 뒤집기"
-        className={btn}
-        style={{
-          left: flipOnLeft ? left : right,
-          top: (top + bottom) / 2,
-          transform: flipOnLeft ? 'translate(calc(-100% - 8px), -50%)' : 'translate(8px, -50%)',
-        }}
-      >
-        <span aria-hidden>⇄</span>
-      </button>
-    </>
+    <button
+      type="button"
+      onClick={onFlip}
+      aria-label="가구 좌우 뒤집기"
+      className={`${BOX} absolute z-10 size-[36px] flex items-center justify-center text-[18px] leading-none text-[#121212] active:translate-y-px`}
+      style={{
+        left: (left + right) / 2,
+        top: below ? bottom : top,
+        transform: below ? 'translate(-50%, 8px)' : 'translate(-50%, calc(-100% - 8px))',
+      }}
+    >
+      <span aria-hidden>⇄</span>
+    </button>
   );
 }
 

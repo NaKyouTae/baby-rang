@@ -87,7 +87,6 @@ export default function RoomViewClient() {
         placements={placements}
         editing={false}
         onMovePlacement={noop}
-        onRotatePlacement={noop}
         onFlipPlacement={noop}
         onLongPressPlacement={noop}
         onPet={noop}

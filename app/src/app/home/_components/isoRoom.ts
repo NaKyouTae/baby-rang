@@ -66,6 +66,86 @@ export function isoRoom(offsetX: number): IsoRoom {
   };
 }
 
+/* ------------------------------------------------------------------ 셀(가족의 방 여러 개) */
+
+/**
+ * 가족의 방은 셀 여러 개를 벌집처럼 붙인 것이다. 셀마다 벽·바닥·가구가 따로인 방이다.
+ * 방 하나(바닥 마름모 + 뒤쪽 두 벽)의 윤곽은 위가 뾰족한 육각형이다 —
+ *   벽 꼭대기 모서리(위) · 두 벽 바깥 위 끝 · 두 벽 바깥 아래 끝 · 바닥 앞 꼭짓점(아래).
+ * 이 육각형끼리 변을 맞대 붙이면 방끼리 겹치지 않는다. 지금 보는 방은 늘 세계의 같은 자리(isoRoom)에 두고
+ * 다른 방은 셀 거리만큼 옮겨 그 둘레에 그린다.
+ * 셀 좌표는 육각 격자의 축 좌표(q, r) — q 는 오른쪽, r 은 오른쪽 아래 줄. 이웃은 여섯이다.
+ * 이웃 방 사이는 CELL_GAP 만큼 띄운다 — 벽 두께·바닥 판이 닿지 않고 방이 하나씩 떨어져 보이게.
+ */
+export const CELL_GAP = 16;
+/** 육각형 폭(바닥 폭)과, 한 줄 아래로 내려갈 때 세로 거리(벽 높이 + 바닥 깊이의 절반 + 틈) */
+const HEX_W = ISO_N * ISO_HW * 2;
+const ROW_DX = (HEX_W + CELL_GAP) / 2;
+const ROW_DY = WALL_H + ISO_N * ISO_HH + 14;
+/** 가족이 가질 수 있는 방 수. 서버(rooms.service MAX_CELLS)와 같다. */
+export const MAX_CELLS = 9;
+/** 육각 격자의 여섯 이웃 */
+export const HEX_NEIGHBORS: [number, number][] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [1, -1],
+  [-1, 1],
+];
+
+export type CellPos = { x: number; y: number };
+
+/** 지금 보는 방에서 셀 (dq, dr) 만큼 떨어진 방까지의 거리(방 픽셀) */
+export function cellOffset(dq: number, dr: number): Pt {
+  return { x: (2 * dq + dr) * ROW_DX, y: dr * ROW_DY };
+}
+
+/** 지금 보는 방에서 셀 (dq, dr) 만큼 떨어진 방의 isoRoom */
+export function cellRoom(r: IsoRoom, dq: number, dr: number): IsoRoom {
+  const o = cellOffset(dq, dr);
+  const at = (p: Pt) => ({ x: p.x + o.x, y: p.y + o.y });
+  return { cx: r.cx + o.x, back: at(r.back), left: at(r.left), right: at(r.right), front: at(r.front) };
+}
+
+/** 방을 붙일 수 있는 빈 자리 — 이미 있는 방과 한 변을 맞대는 셀 */
+export function openCells(cells: CellPos[]): CellPos[] {
+  if (cells.length >= MAX_CELLS) return [];
+  const key = (c: CellPos) => `${c.x},${c.y}`;
+  const taken = new Set(cells.map(key));
+  const out = new Map<string, CellPos>();
+  for (const c of cells) {
+    for (const [dq, dr] of HEX_NEIGHBORS) {
+      const n = { x: c.x + dq, y: c.y + dr };
+      // 서버가 받는 셀 거리(MAX_CELL_COORD = 4)를 넘지 않게
+      if (Math.abs(n.x) > 4 || Math.abs(n.y) > 4 || taken.has(key(n))) continue;
+      out.set(key(n), n);
+    }
+  }
+  return [...out.values()];
+}
+
+/** 방 육각형의 꼭짓점 — 위부터 시계 방향 */
+export function roomHex(r: IsoRoom): Pt[] {
+  const top = r.back.y - WALL_H;
+  return [
+    { x: r.cx, y: top },
+    { x: r.right.x, y: r.right.y - WALL_H },
+    r.right,
+    r.front,
+    r.left,
+    { x: r.left.x, y: r.left.y - WALL_H },
+  ];
+}
+
+/** 그 지점이 방(바닥 마름모, walls 면 벽까지)을 누른 것인가 */
+export function hitsRoom(r: IsoRoom, x: number, y: number, walls: boolean) {
+  if (diamondNorm(r, x, y) <= 1) return true;
+  if (!walls || Math.abs(x - r.cx) > ISO_N * ISO_HW) return false;
+  const base = wallBaseY(r, x);
+  return y <= base && y >= base - WALL_H;
+}
+
 /** 바닥 격자 점(i: 오른쪽 벽을 따라, j: 왼쪽 벽을 따라). 0~ISO_N. */
 export function floorPoint(r: IsoRoom, i: number, j: number): Pt {
   return { x: r.cx + ISO_HW * (i - j), y: r.back.y + ISO_HH * (i + j) };
@@ -267,7 +347,7 @@ const ART_WALL_H = WALL_H * ART;
 const PLANE_W = N_W * 2 + WALL_T * 2;
 const PLANE_H = WALL_T + ART_WALL_H + N_H * 2 + SLAB + 1;
 
-function roomPlanes(wall: Texture | null, floor: Texture | null, key: string) {
+function roomPlanes(wall: Texture | null, floor: Texture | null, key: string, walls: boolean) {
   const hit = planes.get(key);
   if (hit) return hit;
   const c = document.createElement('canvas');
@@ -286,6 +366,8 @@ function roomPlanes(wall: Texture | null, floor: Texture | null, key: string) {
   // 0 빈칸 · 1 왼쪽 벽 · 2 오른쪽 벽 · 3 바닥 · 4 바닥 판 · 5 벽 윗면 · 6 왼쪽 벽 옆면 · 7 오른쪽 벽 옆면
   const kind = new Uint8Array(PLANE_W * PLANE_H);
   const put = (px: number, py: number, k: number, rgb: [number, number, number], f: number) => {
+    // 벽 없이(바닥과 바닥 판만) 그리는 방 — 지금 보는 방 앞쪽에 붙은 방은 벽이 그 방을 가린다
+    if (!walls && k !== 3 && k !== 4) return;
     const i = py * PLANE_W + px;
     kind[i] = k;
     out[i * 4] = Math.min(255, Math.round(rgb[0] * f));
@@ -375,7 +457,7 @@ function roomPlanes(wall: Texture | null, floor: Texture | null, key: string) {
   cx.putImageData(img, 0, 0);
   planes.set(key, c);
   // 벽지·바닥을 이것저것 눌러 볼 때 쌓이지 않게 최근 몇 장만 둔다
-  if (planes.size > 6) planes.delete(planes.keys().next().value!);
+  if (planes.size > 12) planes.delete(planes.keys().next().value!);
   return c;
 }
 
@@ -383,11 +465,18 @@ function roomPlanes(wall: Texture | null, floor: Texture | null, key: string) {
  * 방 바탕 — 벽 두 면·바닥 마름모·바닥 판. 고른 벽지·바닥재 무늬를 1:1 로 깔고, 면마다 밝기를 달리한다.
  * 무늬 그림을 아직 못 받았으면 기본 색으로 칠해 두었다가 받으면 다시 만든다.
  */
-export function drawIsoRoom(ctx: CanvasRenderingContext2D, r: IsoRoom, get: GetImage, wallpaper: Surface, flooring: Surface) {
+export function drawIsoRoom(
+  ctx: CanvasRenderingContext2D,
+  r: IsoRoom,
+  get: GetImage,
+  wallpaper: Surface,
+  flooring: Surface,
+  walls = true,
+) {
   const wall = textureOf(wallpaper, get);
   const floor = textureOf(flooring, get);
-  const key = `${wall ? wallpaper!.url : '-'}#${floor ? flooring!.url : '-'}`;
-  const c = roomPlanes(wall ?? null, floor ?? null, key);
+  const key = `${wall ? wallpaper!.url : '-'}#${floor ? flooring!.url : '-'}#${walls ? 'w' : 'f'}`;
+  const c = roomPlanes(wall ?? null, floor ?? null, key, walls);
   // 벽 두께만큼 둔 여백을 빼고 방 자리에 맞춘다
   ctx.drawImage(c, r.left.x - WALL_T / ART, r.back.y - WALL_H - WALL_T / ART, PLANE_W / ART, PLANE_H / ART);
 }
