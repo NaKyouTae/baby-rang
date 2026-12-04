@@ -94,6 +94,9 @@ type Props = {
   affordances: string[];
   /** 도트 그림인가. 예전 그림(false)은 앱에 보이지 않아 미리보기에도 그리지 않는다. */
   pixelArt?: boolean;
+  /** 바닥 가구가 차지하는 바닥 칸(어드민에서 정한 값). 없으면 그림 윤곽에서 읽는다. */
+  footW?: number;
+  footD?: number;
 };
 
 type Geo = { anchorX: number | null; anchorY: number | null; footW: number | null; footD: number | null };
@@ -105,12 +108,20 @@ export default function RoomItemPreview({
   sideImageUrl = "",
   affordances,
   pixelArt = true,
+  footW,
+  footD,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [failed, setFailed] = useState(false);
   const [flip, setFlip] = useState(false);
   const [facing, setFacing] = useState<Facing>("FRONT");
+  // 오른쪽 그림을 새로 올리면 그 그림을 바로 보여 준다(돌리기를 누르지 않아도)
+  const [seenSide, setSeenSide] = useState(sideImageUrl);
+  if (sideImageUrl !== seenSide) {
+    setSeenSide(sideImageUrl);
+    setFacing(sideImageUrl ? "SIDE" : "FRONT");
+  }
 
   // 앱 꾸미기의 돌리기 버튼과 같다 — 쿼터뷰라 왼쪽 ↔ 오른쪽 두 방향뿐이다. 오른쪽 그림이 없으면 돌리지 않는다.
   const turns = useMemo<Facing[]>(() => (sideImageUrl ? ["FRONT", "SIDE"] : ["FRONT"]), [sideImageUrl]);
@@ -191,8 +202,12 @@ export default function RoomItemPreview({
     // 그림을 놓을 자리 — 앱에서 새로 놓을 때처럼 바닥 가구는 바닥 한가운데, 벽에 거는 것은 왼쪽 벽 가운데쯤.
     // 뒤집으면 바닥 가구는 발자국 가로·세로가 바뀌고, 벽에 거는 것은 오른쪽 벽으로 옮겨 그림을 뒤집는다.
     const ready = !surfaceFill && pixelArt && img && geo && geo.anchorX != null && geo.anchorY != null;
-    const fw = (flip ? geo?.footD : geo?.footW) ?? 1;
-    const fd = (flip ? geo?.footW : geo?.footD) ?? 1;
+    // 어드민에서 정한 바닥 칸이 있으면 그걸, 없으면 그림 윤곽에서 읽은 값
+    // 어드민 값은 왼쪽 그림 기준이라 오른쪽 그림(옆으로 돌린 것)이면 가로·세로를 바꾼다
+    const footW0 = (side ? footD : footW) ?? geo?.footW ?? 1;
+    const footD0 = (side ? footW : footD) ?? geo?.footD ?? 1;
+    const fw = flip ? footD0 : footW0;
+    const fd = flip ? footW0 : footD0;
     let anchor: Pt;
     if (wallItem) {
       const x = ROOM.cx + (flip ? 60 : -60);
@@ -321,7 +336,7 @@ export default function RoomItemPreview({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [img, geo, texture, imageUrl, category, wallItem, pixelArt, flip, side, withBaby, surfaceFill, aff, behavior, months]);
+  }, [img, geo, texture, imageUrl, category, wallItem, pixelArt, flip, side, withBaby, surfaceFill, aff, behavior, months, footW, footD]);
 
   const note = failed
     ? "이미지를 불러오지 못했습니다."

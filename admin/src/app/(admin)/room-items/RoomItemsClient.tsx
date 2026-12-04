@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Pencil, Trash2, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/PageHeader";
 import RoomItemPreview from "./RoomItemPreview";
 import { analyzeSprite } from "./isoPreview";
+import { FOOT_PX, fitSprite } from "./fitSprite";
 
 export type RoomItem = {
   id: string;
@@ -122,6 +123,20 @@ function keyFromFileName(fileName: string) {
 }
 
 /** 그림 없이 등록하는 경우(코드로 그리는 가구)에 쓸 키. */
+/**
+ * 분류마다 처음 잡는 바닥 칸(가로 × 세로). 그림은 이 칸에 맞는 크기로 줄여 올린다 — 칸을 바꾸면 다시 맞춘다.
+ * 실제 크기 기준: 바닥 한 칸 한 변 약 50cm. 아기 침대 3×2, 서랍장 2×1, 의자·장난감 1×1.
+ */
+const DEFAULT_FOOT: Record<string, [number, number]> = {
+  BED: [3, 2],
+  FURNITURE: [2, 1],
+  RUG: [3, 2],
+  TOY: [1, 1],
+  DECOR: [1, 1],
+};
+/** 벽에 거는 것(창문·액자)의 그림 폭 — 벽 2칸(칸당 32) + 앞으로 튀어나온 두께 */
+const WALL_PX = 96;
+
 function fallbackKey(category: string) {
   return `${category.toLowerCase()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -140,6 +155,9 @@ const empty = {
   /** 0 이면 정하지 않음 — 앱이 왼쪽 칸 수를 그대로 쓴다 */
   sideTileW: 0,
   sideTileH: 0,
+  /** 바닥 가구가 차지하는 쿼터뷰 칸(가로 = 오른쪽 벽 방향, 세로 = 왼쪽 벽 방향). 그림을 올리면 윤곽에서 읽어 채우고, 직접 바꿀 수 있다. */
+  footW: 1,
+  footD: 1,
   /** 새로 올리는 그림은 모두 도트 그림이다. 예전 그림(false)은 앱에 보이지 않는다 — 도트 그림을 올리면 true 가 된다. */
   pixelArt: true,
   priceCoins: 0,
@@ -162,21 +180,36 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
   // 스프라이트 PNG 업로드. 배너와 같은 저장소(Supabase Storage)를 쓰고
   // 돌려받은 주소를 imageUrl 에 넣는다 — 바이너리는 DB 에 넣지 않는다.
   // view 가 right 면 오른쪽 그림으로 올린다(스프라이트 키는 왼쪽 그림으로만 정한다)
-  const uploadSprite = async (file: File, view: "left" | "right" = "left") => {
+  // 올린 원본 — 바닥 칸을 바꾸면 이걸로 다시 줄여 올린다(이미 줄인 그림을 또 줄이면 도트가 뭉개진다)
+  const originals = useRef<{ left: File | null; right: File | null }>({ left: null, right: null });
+
+  const uploadSprite = async (
+    file: File,
+    view: "left" | "right" = "left",
+    foot: [number, number] = [form.footW, form.footD],
+  ) => {
+    // 그림 크기는 아무거나 받는다. 앱은 그림 픽셀 그대로 찍으므로, 가구·창문은 바닥 칸(벽은 벽 폭)에 맞는 크기로 줄여 올린다.
+    // 벽지·바닥은 무늬 한 벌이라 그대로 올린다.
+    const surfaceFill = form.category === "WALLPAPER" || form.category === "FLOORING";
+    const onWall = form.surface === "WALL" || form.category === "WINDOW";
+    originals.current[view] = file;
     setUploading(true);
     try {
+      const fitted = surfaceFill ? null : await fitSprite(file, onWall ? WALL_PX : (foot[0] + foot[1]) * FOOT_PX);
+      const body = fitted ? new File([fitted.blob], file.name.replace(/\.[^.]+$/, "") + ".png", { type: "image/png" }) : file;
       const fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", body);
       const res = await fetch("/api/room-items/upload", { method: "POST", body: fd });
-      if (!res.ok) throw new Error("upload failed");
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      // 서버가 거절한 이유(크기 초과 등)를 그대로 보여 준다
+      if (!res.ok) throw new Error(data.message || "업로드에 실패했습니다.");
       if (view === "right") {
         setForm((prev) => ({ ...prev, sideImageUrl: data.url }));
         return;
       }
       const derived = keyFromFileName(file.name);
       // 칸 수는 그림 크기로 정해진다(저장할 때 기준점·발자국과 함께 다시 읽는다)
-      const local = URL.createObjectURL(file);
+      const local = URL.createObjectURL(body);
       const geo = await analyzeSprite(local, form.surface);
       URL.revokeObjectURL(local);
       setForm((prev) => ({
@@ -184,13 +217,14 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
         imageUrl: data.url,
         pixelArt: true,
         ...(geo && { tileW: geo.tileW, tileH: geo.tileH }),
+        // 바닥 칸은 고른 값 그대로 둔다 — 그림을 그 칸에 맞춰 줄였다
         // 키는 등록 시점에만 정한다. 수정 중에 바뀌면 이미 배치된 방이 그림을 못 찾는다.
         spriteKey: editing ? prev.spriteKey : derived || prev.spriteKey || fallbackKey(prev.category),
         // 이름이 비어 있으면 파일 이름으로 채운다(회색 벽지.png → 회색 벽지) — 따로 입력하지 않아도 되게
         name: prev.name || file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim(),
       }));
-    } catch {
-      alert("업로드에 실패했습니다.");
+    } catch (err: any) {
+      alert(err.message || "업로드에 실패했습니다.");
     } finally {
       setUploading(false);
     }
@@ -199,13 +233,32 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
   const set = <K extends keyof Form>(key: K, value: Form[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
+  // 바닥 칸을 바꾸면 이번에 올린 원본을 그 칸 크기로 다시 줄여 올린다(잠깐 멈춘 뒤 한 번)
+  const footKey = `${form.footW}x${form.footD}`;
+  const lastFoot = useRef(footKey);
+  useEffect(() => {
+    if (footKey === lastFoot.current) return;
+    lastFoot.current = footKey;
+    const { left, right } = originals.current;
+    if (!left && !right) return;
+    const t = setTimeout(() => {
+      if (left) void uploadSprite(left, "left", [form.footW, form.footD]);
+      if (right) void uploadSprite(right, "right", [form.footW, form.footD]);
+    }, 500);
+    return () => clearTimeout(t);
+    // uploadSprite 는 렌더마다 새로 만들어진다 — 칸이 바뀔 때만 돈다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [footKey]);
+
   const startCreate = () => {
-    setForm(empty);
+    originals.current = { left: null, right: null };
+    setForm({ ...empty, footW: DEFAULT_FOOT[empty.category]?.[0] ?? 1, footD: DEFAULT_FOOT[empty.category]?.[1] ?? 1 });
     setEditing(null);
     setCreating(true);
   };
 
   const startEdit = (item: RoomItem) => {
+    originals.current = { left: null, right: null };
     setForm({
       spriteKey: item.spriteKey,
       name: item.name,
@@ -220,6 +273,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
       sideImageUrl: item.sideImageUrl ?? "",
       sideTileW: item.sideTileW ?? 0,
       sideTileH: item.sideTileH ?? 0,
+      footW: item.footW ?? 1,
+      footD: item.footD ?? 1,
       pixelArt: item.pixelArt ?? false,
       priceCoins: item.priceCoins,
       isActive: item.isActive,
@@ -236,7 +291,7 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
   const save = async () => {
     setBusy(true);
     try {
-      // 칸 수·기준점·발자국은 그림에서 읽는다(분류·붙는 면을 바꿨을 수도 있어 저장할 때마다)
+      // 칸 수·기준점은 그림에서 읽는다(분류·붙는 면을 바꿨을 수도 있어 저장할 때마다). 바닥 칸은 폼에 적힌 값을 쓴다.
       const surfaceFill = form.category === "WALLPAPER" || form.category === "FLOORING";
       const geo = form.pixelArt && form.imageUrl && !surfaceFill ? await analyzeSprite(form.imageUrl, form.surface) : null;
       const body = {
@@ -250,8 +305,9 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
           tileH: geo.tileH,
           anchorX: geo.anchorX,
           anchorY: geo.anchorY,
-          footW: geo.footW,
-          footD: geo.footD,
+          // 벽에 거는 것은 바닥 칸이 없다
+          footW: geo.footW == null ? null : form.footW,
+          footD: geo.footD == null ? null : form.footD,
         }),
         // 그림 없이 등록하면(코드로 그리는 가구) 키를 만들어 준다
         spriteKey: form.spriteKey || fallbackKey(form.category),
@@ -355,6 +411,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
 
   const dialogOpen = creating || !!editing;
   const surfaceFill = form.category === "WALLPAPER" || form.category === "FLOORING";
+  /** 바닥에 놓는 도트 가구 — 칸 입력이 차지하는 바닥 칸(footW·footD)을 정한다 */
+  const floorItem = form.pixelArt && !surfaceFill && form.surface !== "WALL" && form.category !== "WINDOW";
 
   return (
     <div>
@@ -571,6 +629,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                 sideImageUrl={actionItem.sideImageUrl ?? ""}
                 affordances={actionDraft}
                 pixelArt={actionItem.pixelArt ?? false}
+                footW={actionItem.footW ?? undefined}
+                footD={actionItem.footD ?? undefined}
               />
             </div>
           )}
@@ -622,6 +682,8 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                 sideImageUrl={form.sideImageUrl}
                 affordances={affordances}
                 pixelArt={form.pixelArt}
+                footW={floorItem ? form.footW : undefined}
+                footD={floorItem ? form.footD : undefined}
               />
             </aside>
 
@@ -632,7 +694,11 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                   cols={4}
                   options={CATEGORY}
                   isOn={(v) => form.category === v}
-                  onPick={(v) => setForm((prev) => ({ ...prev, category: v, surface: SURFACE_OF[v] }))}
+                  onPick={(v) => {
+                    // 바닥 칸은 분류의 기본값으로(이미 올린 그림이 있으면 아래 효과가 그 칸에 맞춰 다시 줄인다)
+                    const [footW, footD] = DEFAULT_FOOT[v] ?? [form.footW, form.footD];
+                    setForm((prev) => ({ ...prev, category: v, surface: SURFACE_OF[v], footW, footD }));
+                  }}
                 />
               </Section>
 
@@ -673,10 +739,16 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                     uploading={uploading}
                     onUpload={(f) => uploadSprite(f)}
                     onClear={() => set("imageUrl", "")}
-                    w={form.tileW}
-                    h={form.tileH}
-                    onW={(v) => set("tileW", v)}
-                    onH={(v) => set("tileH", v)}
+                    // 바닥 가구는 차지하는 바닥 칸을 정한다 — 바꾸면 올린 그림을 그 칸 크기로 다시 줄인다
+                    {...(floorItem
+                      ? {
+                          w: form.footW,
+                          h: form.footD,
+                          onW: (v: number) => set("footW", v),
+                          onH: (v: number) => set("footD", v),
+                          caption: "차지하는 바닥 칸",
+                        }
+                      : { w: form.tileW, h: form.tileH, onW: (v: number) => set("tileW", v), onH: (v: number) => set("tileH", v) })}
                   />
                   {/* 벽지·바닥재는 방향이 없어 그림 하나만 받는다 */}
                   {!surfaceFill && (
@@ -849,6 +921,7 @@ function ViewSlot({
   h,
   placeholderW,
   placeholderH,
+  caption,
   allowEmpty = false,
   onW,
   onH,
@@ -863,6 +936,8 @@ function ViewSlot({
   h: number | "";
   placeholderW?: number;
   placeholderH?: number;
+  /** 칸 입력 아래 설명 */
+  caption?: string;
   /** 비워 둘 수 있는 칸(비우면 0 을 넘긴다). 아니면 비운 채 나가면 원래 값으로 돌아간다. */
   allowEmpty?: boolean;
   onW: (v: number) => void;
@@ -926,7 +1001,7 @@ function ViewSlot({
           aria-label={`${label} 세로 칸`}
         />
       </div>
-      <p className="text-center text-[10px] text-muted-foreground">가로 × 세로 칸</p>
+      <p className="text-center text-[10px] text-muted-foreground">{caption ?? "가로 × 세로 칸"}</p>
     </div>
   );
 }
