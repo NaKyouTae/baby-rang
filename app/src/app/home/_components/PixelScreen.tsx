@@ -212,6 +212,8 @@ export default function PixelScreen(props: Props) {
   const dragOffsetRef = useRef({ tx: 0, ty: 0 });
   const longPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const movedRef = useRef(false);
+  /** 가구를 누른 손가락 자리(CSS) — 손가락이 조금만 움직여도 옮기는 중으로 보고 꾹 누르기(지우기)를 막는다 */
+  const dragStartRef = useRef({ x: 0, y: 0 });
 
   // 마지막으로 누른 가구. 크기 버튼을 그 위에 띄운다. 렌더 루프는 테두리를 그리려고 ref 로 읽는다.
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1094,22 +1096,16 @@ export default function PixelScreen(props: Props) {
   };
 
   /**
-   * 그 지점에 놓인 가구. 나중에 놓은 것이 위에 있으므로 뒤에서부터 찾는다.
-   * 러그는 언제나 맨 아래에 그려지므로 다른 가구를 먼저 찾는다 — 러그를 나중에 옮겼어도 그 위 소파를 집을 수 있게.
+   * 그 지점에 놓인 가구. 화면에 그려진 그림 자리로 찾는다(칸 수로 잡은 틀은 도트 그림과 크기·자리가 달라 엇나간다).
+   * 쿼터뷰는 앞(아래)에 있는 가구가 위에 그려지므로 앞에 있는 것부터 본다. 러그는 언제나 맨 아래다.
+   * 먼저 칠해진 픽셀(손가락 굵기만큼 여유)을 누른 가구를, 없으면 그림 틀 안을 누른 가구를 고른다.
    */
   const pickPlacement = (L: Layout, nx: number, ny: number) => {
-    const list = placementsRef.current;
-    const hit = (p: Placement) => {
-      const x0 = L.offsetX + p.tileX * TILE;
-      const y0 = p.tileY * TILE;
-      return nx >= x0 && nx <= x0 + wOf(p) * TILE && ny >= y0 && ny <= y0 + hOf(p) * TILE;
-    };
-    for (const rugPass of [false, true]) {
-      for (let i = list.length - 1; i >= 0; i--) {
-        const p = list[i];
-        if ((p.category === 'RUG') === rugPass && hit(p)) return p;
-      }
-    }
+    const list = placementsRef.current
+      .map((p) => ({ p, r: drawnRect(p, L.offsetX) }))
+      .sort((a, b) => b.r.base - a.r.base);
+    for (const { p, r } of list) if (opaqueNear(r, nx, ny, PICK_SLOP)) return p;
+    for (const { p, r } of list) if (nx >= r.x0 && nx <= r.x1 && ny >= r.y0 && ny <= r.y1) return p;
     return null;
   };
 
@@ -1121,6 +1117,11 @@ export default function PixelScreen(props: Props) {
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const L = layoutRef.current;
     if (!L || !viewRef.current) return;
+    // 새 터치의 첫 손가락이면 전에 떼는 신호를 못 받고 남은 손가락을 지운다 — 남아 있으면 한 손가락이 집기로 잘못 잡힌다
+    if (e.isPrimary) {
+      pointersRef.current.clear();
+      pinchRef.current = null;
+    }
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointersRef.current.size === 2) {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1137,6 +1138,7 @@ export default function PixelScreen(props: Props) {
       dragIdRef.current = target.id;
       setSelectedId(target.id);
       movedRef.current = false;
+      dragStartRef.current = { x: e.clientX, y: e.clientY };
       // 집은 지점과 가구 왼쪽 위의 차이를 기억해야 손가락으로 순간이동하지 않는다
       dragOffsetRef.current = {
         tx: (nx - (L.offsetX + target.tileX * TILE)) / TILE,
@@ -1220,6 +1222,11 @@ export default function PixelScreen(props: Props) {
     const L = layoutRef.current;
     const id = dragIdRef.current;
     if (!L || !id) return;
+    // 격자 한 칸을 넘기 전이라도 손가락이 움직였으면 옮기는 중이다 — 천천히 끌다가 지우기 창이 뜨지 않게
+    if (!movedRef.current && Math.hypot(e.clientX - dragStartRef.current.x, e.clientY - dragStartRef.current.y) > 6) {
+      movedRef.current = true;
+      clearLongPress();
+    }
     const { nx, ny } = toNative(e);
     const target = placementsRef.current.find((p) => p.id === id);
     if (!target) return;
@@ -1271,7 +1278,8 @@ export default function PixelScreen(props: Props) {
   // 고른 가구 — 돌리기 버튼을 그 위에 띄운다. 화면 밖으로 나간 배치는 그려지는 자리(안으로 당긴 값)를 쓴다.
   const found = editing && selectedId ? placements.find((p) => p.id === selectedId) : null;
   const selected = found ? fitToRoom(found, offsetX) : null;
-  const selectedFrame = selected ? frameOf(selected) : null;
+  // 선택 창은 화면에 그려진 그림에 맞춘다
+  const selectedRect = selected ? drawnRect(selected, offsetX) : null;
 
   return (
     <div ref={hostRef} className="absolute inset-0 overflow-hidden">
@@ -1295,15 +1303,14 @@ export default function PixelScreen(props: Props) {
           />
           {selected && (
             <TransformControls
-              left={toCss(view, size, size.offsetX + selected.tileX * TILE, 'x')}
-              right={toCss(view, size, size.offsetX + selected.tileX * TILE + wOf(selected) * TILE, 'x')}
-              // 그림은 틀 아랫변에 맞춰 원래 비율로 그려진다 — 선택 창도 그린 그림에 맞춘다
-              top={toCss(view, size, selected.tileY * TILE + selectedFrame!.ph - selectedFrame!.dh, 'y')}
-              bottom={toCss(view, size, (selected.tileY + hOf(selected)) * TILE, 'y')}
+              left={toCss(view, size, selectedRect!.x0, 'x')}
+              right={toCss(view, size, selectedRect!.x1, 'x')}
+              top={toCss(view, size, selectedRect!.y0, 'y')}
+              bottom={toCss(view, size, selectedRect!.y1, 'y')}
               // 상단 카드·상태바에 가리는 높이면 돌리기 버튼을 가구 아래에 띄운다
-              below={toCss(view, size, selected.tileY * TILE + selectedFrame!.ph - selectedFrame!.dh, 'y') < size.safeTop + 120}
+              below={toCss(view, size, selectedRect!.y0, 'y') < size.safeTop + 120}
               // 화면 오른쪽 끝(꾸미기 메뉴 쪽)에 붙으면 뒤집기 버튼을 왼쪽에 띄운다
-              flipOnLeft={toCss(view, size, size.offsetX + (selected.tileX + wOf(selected)) * TILE, 'x') > size.viewW - 140}
+              flipOnLeft={toCss(view, size, selectedRect!.x1, 'x') > size.viewW - 140}
               canTurn={!!nextTurn(selected)}
               onRotate={() => onRotatePlacement(selected.id)}
               onFlip={() => onFlipPlacement(selected.id)}
@@ -1642,6 +1649,52 @@ function drawFootShadow(ctx: CanvasRenderingContext2D, fx: number, fy: number, t
 function fitToRoom(p: Placement, offsetX: number): Placement {
   const { tileX, tileY } = snapPlacement(p, offsetX, p.tileX, p.tileY);
   return tileX === p.tileX && tileY === p.tileY ? p : { ...p, tileX, tileY };
+}
+
+/** 가구를 집을 때 칠해진 픽셀에서 이만큼(방 픽셀) 떨어져 눌러도 그 가구로 본다 — 손가락은 도트보다 굵다 */
+const PICK_SLOP = 4;
+
+/**
+ * 배치가 화면에 실제로 그려진 자리(방 픽셀)와 앞뒤 기준(base). 렌더 루프의 가구 그리기와 같은 계산이다.
+ * 그림을 아직 못 받았으면 틀 자리를 쓴다.
+ */
+function drawnRect(p: Placement, offsetX: number) {
+  const frame = frameOf(p);
+  const px0 = offsetX + p.tileX * TILE;
+  const py0 = p.tileY * TILE + frame.ph - frame.dh;
+  const room = isoRoom(offsetX);
+  const wall = isWallItem(p) ? wallOf(p, px0, room.cx) : null;
+  const base = p.category === 'RUG' ? -Infinity : !wall ? py0 + frame.fy : p.tileY * TILE + frame.ph;
+  const src = imageOf(p);
+  const img = src ? getPixelSprite(src) : null;
+  if (!img) return { x0: px0, y0: py0, x1: px0 + frame.pw, y1: py0 + frame.dh, base, img: null, flip: false };
+  const flip = wall ? (wall === 'R') !== p.flipX : p.flipX;
+  const at = pixelOrigin(room, img, p, px0, py0, frame.fx, frame.fy, flip);
+  return { x0: at.left, y0: at.top, x1: at.left + img.width / ART, y1: at.top + img.height / ART, base, img, flip };
+}
+
+/** 그림의 불투명 여부(알파) — 그림마다 한 번만 읽는다 */
+const alphaOf = new WeakMap<HTMLCanvasElement, Uint8ClampedArray>();
+
+/** (nx, ny) 에서 slop 안에 그림의 칠해진 픽셀이 있는가 */
+function opaqueNear(r: ReturnType<typeof drawnRect>, nx: number, ny: number, slop: number) {
+  const img = r.img;
+  if (!img || nx < r.x0 - slop || nx > r.x1 + slop || ny < r.y0 - slop || ny > r.y1 + slop) return false;
+  let a = alphaOf.get(img);
+  if (!a) {
+    a = img.getContext('2d')!.getImageData(0, 0, img.width, img.height).data;
+    alphaOf.set(img, a);
+  }
+  for (let dy = -slop; dy <= slop; dy += 2) {
+    for (let dx = -slop; dx <= slop; dx += 2) {
+      let x = Math.floor((nx + dx - r.x0) * ART);
+      const y = Math.floor((ny + dy - r.y0) * ART);
+      if (x < 0 || y < 0 || x >= img.width || y >= img.height) continue;
+      if (r.flip) x = img.width - 1 - x;
+      if (a[(y * img.width + x) * 4 + 3] > 0) return true;
+    }
+  }
+  return false;
 }
 
 const BOX = 'bg-[#FDFDFE] border border-[#121212] rounded-[4px]';
