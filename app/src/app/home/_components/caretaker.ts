@@ -10,7 +10,7 @@
  *   reach 팔이 내려온다 → lift 안아 올린다 → carry 옮긴다 → lower 내려놓는다 → leave 팔이 올라간다
  */
 
-import { dropActor, moveHeldActor, pickUpActor, type Actor, type World } from './babyActor';
+import { dropActor, moveHeldActor, onFloor, pickUpActor, type Actor, type World } from './babyActor';
 
 type Point = { x: number; y: number };
 
@@ -170,7 +170,7 @@ export function carryTarget(a: Actor, world: World, bedOnly: boolean): Point | n
   if (!bedOnly) {
     // 빈 바닥 — 지금 자리에서 좀 떨어진 곳
     for (let i = 0; i < 6; i++) {
-      const at = { x: lerp(bounds.x0, bounds.x1, Math.random()), y: lerp(bounds.y0, bounds.y1, Math.random()) };
+      const at = onFloor(bounds, lerp(bounds.x0, bounds.x1, Math.random()), lerp(bounds.y0, bounds.y1, Math.random()));
       if (Math.hypot(at.x - a.x, at.y - a.y) > 30) {
         options.push({ at, w: 1 });
         break;

@@ -8,7 +8,7 @@ import MenuPicker from './MenuPicker';
 import { loadRoomItems, refreshRoomItems } from './roomItems';
 import type { ActionId } from './RoomChrome';
 import { LoadingBlock } from '@/components/Loading';
-import { itemPreview } from './affordances';
+import { isDotItem } from './placements';
 
 export type RoomItem = {
   id: string;
@@ -43,13 +43,12 @@ export type RoomItem = {
 };
 
 /**
- * 시트 최소 높이 — 아이템 두 줄이 들어가는 높이. 홈 인디케이터가 있으면 그만큼 늘린다.
- * 아이템이 더 많은 분류는 시트가 늘어나 전부 보인다(목록 안에서 스크롤하지 않게).
- * 아이템이 적거나 없어도 이보다 줄지 않아야 탭을 바꿀 때 시트가 들썩이지 않는다.
+ * 시트 높이 — 세로 목록이 대여섯 줄 보이는 높이로 고정한다. 홈 인디케이터가 있으면 그만큼 늘린다.
+ * 분류마다 아이템 수가 달라도 시트가 들썩이지 않고, 넘치는 아이템은 목록 안에서 스크롤한다.
  * 닫기는 시트 바깥(방)을 누르면 된다.
  */
-const SHEET_MIN_HEIGHT = 'calc(290px + max(var(--safe-area-bottom), 20px))';
-/** 아이템이 아주 많아도 방 위쪽은 남긴다. 이걸 넘을 때만 목록이 스크롤된다. */
+const SHEET_HEIGHT = 'calc(470px + max(var(--safe-area-bottom), 20px))';
+/** 화면이 낮은 기기에서도 방 위쪽은 남긴다. */
 const SHEET_MAX_HEIGHT = 'calc(100dvh - var(--safe-area-top) - 120px)';
 
 /** 아이템을 고르는 탭만. '메뉴' 탭은 기록 버튼을 고르는 거라 분류가 비어 있다. */
@@ -64,11 +63,9 @@ interface Props {
   /** 보유 중인 아이템 id. 무료 아이템은 여기 없어도 보유로 본다. */
   ownedItemIds: string[];
   coins: number;
-  /** 메뉴 탭에서 쓰는 기록 버튼 선택 */
+  /** 메뉴 탭에서 쓰는 기록 버튼 선택 — 켜고 끌 때마다 바로 반영된다(저장은 HomeClient 가 알아서) */
   menu: ActionId[];
   onChangeMenu: (next: ActionId[]) => void;
-  /** 아이템 아래 '할 수 있는 행동' 줄에 쓰는 우리 아이 개월수 */
-  babyMonths: number;
 }
 
 export default function DecorateSheet({
@@ -81,10 +78,8 @@ export default function DecorateSheet({
   coins,
   menu,
   onChangeMenu,
-  babyMonths,
 }: Props) {
   const [items, setItems] = useState<RoomItem[] | null>(null);
-  const [menuDraft, setMenuDraft] = useState(menu);
 
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -93,14 +88,13 @@ export default function DecorateSheet({
   // — 그사이 운영자가 유료로 바꾼 아이템이 무료로 보이지 않게.
   useEffect(() => {
     if (!open) return;
-    setMenuDraft(menu);
     let alive = true;
     loadRoomItems().then((list) => alive && setItems(list));
     refreshRoomItems().then((list) => alive && list && setItems(list));
     return () => {
       alive = false;
     };
-  }, [open, menu]);
+  }, [open]);
 
   const owned = new Set(ownedItemIds);
   const isOwned = (item: RoomItem) => item.priceCoins <= 0 || owned.has(item.id);
@@ -111,7 +105,8 @@ export default function DecorateSheet({
   const wanted = new Set<string>(active.categories);
   // 무료 → 구매한 유료 → 미보유 유료 순. 같은 묶음 안에서는 받은 순서를 지킨다(안정 정렬).
   const rank = (i: RoomItem) => (i.priceCoins <= 0 ? 0 : owned.has(i.id) ? 1 : 2);
-  const visible = items?.filter((i) => wanted.has(i.category)).sort((a, b) => rank(a) - rank(b)) ?? [];
+  // 도트 그림으로 바뀐 아이템만 — 예전 그림은 방에 그려지지 않는다(서버도 걸러 주지만 받아 둔 목록이 있을 수 있다)
+  const visible = items?.filter((i) => wanted.has(i.category) && isDotItem(i)).sort((a, b) => rank(a) - rank(b)) ?? [];
 
   // 탭을 바꾸면 목록 맨 위부터 보인다
   useLayoutEffect(() => {
@@ -136,11 +131,6 @@ export default function DecorateSheet({
     }
   };
 
-  const saveAndClose = () => {
-    if (isMenuTab) onChangeMenu(menuDraft);
-    onClose();
-  };
-
   return (
     <>
       <BottomSheet
@@ -151,7 +141,7 @@ export default function DecorateSheet({
         ariaLabel="아기방 꾸미기"
         surfaceClassName="bg-[#FDFDFE] rounded-t-[16px]"
       >
-        <div className="flex flex-col min-h-0" style={{ minHeight: SHEET_MIN_HEIGHT }}>
+        <div className="flex flex-col min-h-0" style={{ height: SHEET_HEIGHT, maxHeight: SHEET_MAX_HEIGHT }}>
           <div className="shrink-0 pt-[16px] relative">
             <div className="w-[36px] h-[4px] bg-[#121212] rounded-full mx-auto" />
             <p className="mt-[16px] text-center text-[#121212] text-[16px] leading-[1.4]">
@@ -193,11 +183,11 @@ export default function DecorateSheet({
 
           <div
             ref={listRef}
-            className="flex-1 min-h-0 overflow-y-auto px-[20px] pt-[24px] pb-[max(var(--safe-area-bottom),20px)]"
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-[20px] pt-[16px] pb-[max(var(--safe-area-bottom),20px)]"
           >
             <div className="min-h-[152px]">
               {isMenuTab ? (
-                <MenuPicker selected={menuDraft} onChange={setMenuDraft} />
+                <MenuPicker selected={menu} onChange={onChangeMenu} />
               ) : items === null ? (
                 <LoadingBlock />
               ) : visible.length === 0 ? (
@@ -205,101 +195,65 @@ export default function DecorateSheet({
                   활성화된 {active.label} 아이템이 없습니다.
                 </p>
               ) : (
-                <div className="grid grid-cols-[repeat(6,50px)] justify-between gap-y-[10px]">
+                <ul className="flex flex-col">
                   {visible.map((item) => {
                     const mine = isOwned(item);
-                    // 놓으면 아기가 이 아이템으로 하는 행동 — 이름 아래 한 줄로 보여 준다
-                    const preview = itemPreview(item, babyMonths);
-                    // 유료인데 보유 중이면 구매한 아이템. 무료 아이템과 겉모습이 같아 따로 표시한다.
+                    // 유료인데 보유 중이면 구매한 아이템. 무료 아이템(보석 0개)과 구분해 '보유' 로 적는다.
                     const bought = item.priceCoins > 0 && mine;
                     return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => tap(item)}
-                        className="relative flex flex-col gap-[4px] items-center justify-center"
-                      >
-                        <span
-                          className="size-[50px] p-[4px] flex items-center justify-center rounded-[4px] border overflow-hidden"
-                          style={
-                            mine
-                              ? { background: '#FDFDFE', borderColor: '#121212' }
-                              : { background: '#F7F8F9', borderColor: '#BBC0C5' }
-                          }
+                      <li key={item.id} className="border-b border-[#EEF0F1] last:border-b-0">
+                        <button
+                          type="button"
+                          onClick={() => tap(item)}
+                          className="w-full min-h-[72px] py-[8px] flex items-center gap-[12px] text-left active:bg-[#F7F8F9]"
                         >
-                          {/* 그림이 아직 없는 아이템은 디자인대로 빈 상자로 둔다.
-                              그림마다 여백·비율이 달라 cover 로 채우면 가장자리가 잘린다.
-                              안쪽 여백을 두고 contain 으로 넣어 모두 같은 틀 안에 온전히 보이게 한다. */}
-                          {item.imageUrl && (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={item.imageUrl}
-                              alt=""
-                              className="size-full object-contain"
-                              style={{ imageRendering: 'pixelated', opacity: mine ? 1 : 0.5 }}
-                            />
-                          )}
-                        </span>
-                        <span
-                          className="text-[12px] leading-[1.4] text-center whitespace-nowrap"
-                          style={{ color: mine ? '#121212' : '#DFE0E1' }}
-                        >
-                          {item.name}
-                        </span>
-                        {preview && (
-                          <>
-                            <span
-                              className="-mt-[4px] text-[10px] leading-[1.4] text-center whitespace-nowrap"
-                              style={{ color: preview.ready ? '#3078C9' : '#BBC0C5' }}
-                            >
-                              {preview.ready ? preview.label : `${preview.from}개월부터`}
-                            </span>
-                          </>
-                        )}
-                        {/* 미보유 유료 아이템은 보석 뱃지를 단다 */}
-                        {!mine && (
-                          <span className="absolute left-[36px] top-[4px]">
-                            <GemIcon size={10} />
-                          </span>
-                        )}
-                        {/* 구매한 아이템은 같은 자리에 체크 뱃지를 단다 */}
-                        {bought && (
                           <span
-                            aria-label="구매함"
-                            className="absolute left-[35px] top-[3px] size-[12px] flex items-center justify-center rounded-[2px] border border-[#121212] bg-[#3078C9]"
+                            className="shrink-0 size-[56px] p-[4px] flex items-center justify-center rounded-[4px] border overflow-hidden"
+                            style={
+                              mine
+                                ? { background: '#FDFDFE', borderColor: '#121212' }
+                                : { background: '#F7F8F9', borderColor: '#BBC0C5' }
+                            }
                           >
-                            <svg width="8" height="8" viewBox="0 0 8 8" shapeRendering="crispEdges" aria-hidden>
-                              {/* 픽셀 체크. 열마다 2px 높이 막대를 계단처럼 쌓는다 */}
-                              {[[1, 3], [2, 4], [3, 5], [4, 4], [5, 3], [6, 2]].map(([x, y]) => (
-                                <rect key={x} x={x} y={y} width="1" height="2" fill="#FDFDFE" />
-                              ))}
-                            </svg>
+                            {/* 그림마다 여백·비율이 달라 안쪽 여백을 두고 contain 으로 넣는다 */}
+                            {item.imageUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={item.imageUrl}
+                                alt=""
+                                className="size-full object-contain"
+                                style={{ imageRendering: 'pixelated' }}
+                              />
+                            )}
                           </span>
-                        )}
-                      </button>
+                          {/* 이름은 두 줄까지, 넘치면 … */}
+                          <span className="flex-1 min-w-0 line-clamp-2 text-[14px] leading-[1.4] text-[#121212] break-keep [overflow-wrap:anywhere]">
+                            {item.name}
+                          </span>
+                          <span className="shrink-0 flex items-center gap-[4px] text-[13px] leading-none tabular-nums">
+                            {!mine ? (
+                              <>
+                                <GemIcon size={14} />
+                                <span className="text-[#121212]">{item.priceCoins}</span>
+                              </>
+                            ) : bought ? (
+                              <span className="text-[#3078C9]">보유</span>
+                            ) : (
+                              <>
+                                <GemIcon size={14} />
+                                <span className="text-[#121212]">0</span>
+                              </>
+                            )}
+                          </span>
+                        </button>
+                      </li>
                     );
                   })}
-                </div>
+                </ul>
               )}
             </div>
-
-            <div className="mt-[24px] flex gap-[10px]">
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex-1 min-w-0 h-[52px] rounded-[4px] border border-[#121212] bg-[#EEF0F1] text-[#121212] text-[16px] leading-none active:translate-y-px"
-              >
-                취소
-              </button>
-              <button
-                type="button"
-                onClick={saveAndClose}
-                className="flex-1 min-w-0 h-[52px] rounded-[4px] border border-[#121212] bg-[#3078C9] text-[#FDFDFE] text-[16px] leading-none active:translate-y-px"
-              >
-                저장하기
-              </button>
-            </div>
           </div>
+
         </div>
       </BottomSheet>
 

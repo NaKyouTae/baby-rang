@@ -10,7 +10,7 @@
  *   3) 빈 바닥을 두지 않고 소품으로 채운다
  */
 
-import { ROOM_W, TILE, WALL_TILES } from './tiles';
+import { isoRoom, walkDiamond } from './isoRoom';
 
 export interface Layout {
   w: number;
@@ -18,7 +18,13 @@ export interface Layout {
   offsetX: number;
   /** 아기·가구가 쓸 수 있는 바닥의 아래 끝 y. 그 아래는 하단 탭바가 덮는다(바닥 그림은 화면 끝까지 그린다). */
   floorBottom: number;
-  walk: { x0: number; x1: number; y0: number; y1: number };
+  walk: {
+    x0: number;
+    x1: number;
+    y0: number;
+    y1: number;
+    floor: { cx: number; cy: number; rx: number; ry: number };
+  };
 }
 
 /** 쓸 수 있는 바닥 끝에서 캔버스 아래 끝(안전 영역 제외)까지의 높이(방 픽셀). 하단 탭바가 이 자리에 뜬다. */
@@ -60,17 +66,19 @@ export type CategoryTabId = (typeof CATEGORY_TABS)[number]['id'];
  */
 export function layout(w: number, h: number, safeBottom: number, offsetX = 0): Layout {
   const floorBottom = floorBottomOf(h, safeBottom);
+  // 아이가 돌아다니는 범위 — 쿼터뷰 바닥 마름모(isoRoom). 아래는 하단 UI 도 피한다.
+  const floor = walkDiamond(isoRoom(offsetX));
   return {
     w,
     h,
     offsetX,
     floorBottom,
-    // 아이가 돌아다니는 범위. 위는 벽, 아래는 하단 UI 를 피한다. 가로는 방 안(12칸)에서만.
     walk: {
-      x0: offsetX + 1.5 * TILE,
-      x1: offsetX + ROOM_W - 1.5 * TILE,
-      y0: (WALL_TILES + 3) * TILE,
-      y1: floorBottom - FEET_GAP,
+      x0: floor.cx - floor.rx,
+      x1: floor.cx + floor.rx,
+      y0: floor.cy - floor.ry,
+      y1: Math.min(floor.cy + floor.ry, floorBottom - FEET_GAP),
+      floor,
     },
   };
 }

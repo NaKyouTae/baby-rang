@@ -36,8 +36,28 @@ import {
   type RecordId,
 } from './babySprite';
 
-/** 아기가 다니는 범위(발 위치 기준). */
-export type Bounds = { x0: number; x1: number; y0: number; y1: number };
+/**
+ * 아기가 다니는 범위(발 위치 기준). x0~y1 은 바깥 사각형이고,
+ * floor 가 있으면 그 마름모(쿼터뷰 바닥) 안으로 한 번 더 좁힌다.
+ */
+export type Bounds = {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  floor?: { cx: number; cy: number; rx: number; ry: number };
+};
+
+/** 바닥 마름모 밖이면 마름모 가운데 쪽으로 당겨 테두리에 둔다. 마름모가 없으면 그대로. */
+export function onFloor(b: Bounds, x: number, y: number): { x: number; y: number } {
+  const f = b.floor;
+  if (!f) return { x, y };
+  const dx = x - f.cx;
+  const dy = y - f.cy;
+  const n = Math.abs(dx) / f.rx + Math.abs(dy) / f.ry;
+  if (n <= 1) return { x, y };
+  return { x: f.cx + dx / n, y: f.cy + dy / n };
+}
 /**
  * 방에 놓인 아이템의 바닥 자리(발 좌표계). 쓰임새가 붙은 것만 넘긴다.
  * box 는 아이템 그림이 그려지는 칸 전체(잘리지 않은 값) — 침대 매트리스 위치를 잡는 데 쓴다.
@@ -59,6 +79,14 @@ export type Spot = {
    *   의자·소파: 앞면 쪽을 보고 옆모습으로 앉는다
    */
   side?: boolean;
+  /**
+   * 쿼터뷰 도트 침대 — 아기가 누울 매트리스 가운데(x, y)와 몸 방향.
+   * 침대의 긴 변을 따라 사선으로 눕고 머리는 긴 변의 안쪽(위쪽) 끝에 둔다.
+   *   dir 1: 긴 변이 오른쪽 위로 올라간다(／) — 머리가 오른쪽
+   *   dir -1: 긴 변이 왼쪽 위로 올라간다(＼) — 머리가 왼쪽
+   * 없으면(어드민 모델링의 정면 침대) 예전처럼 가로로 눕는다.
+   */
+  lie?: { x: number; y: number; dir: 1 | -1 };
 };
 /** 움직이는 장난감. 위치는 바닥에 닿는 점(아래 가운데)이다. */
 export type Prop = {
@@ -350,6 +378,7 @@ const MATTRESS = { x: 0.5, y: 0.5 };
 export const BED_FRONT = 0.56;
 
 function bedSpot(spot: Spot) {
+  if (spot.lie) return { x: spot.lie.x, y: spot.lie.y };
   const b = spot.box ?? spot;
   return { x: b.x0 + (b.x1 - b.x0) * MATTRESS.x, y: b.y0 + (b.y1 - b.y0) * MATTRESS.y };
 }
@@ -469,8 +498,8 @@ function begin(a: Actor, id: BehaviorId, now: number) {
     a.y = at.y;
     a.inBed = true;
     a.facing = 'down';
-    // 머리는 침대 머리판 쪽 — 반전해 놓은 침대면 반대쪽
-    a.flip = !!a.spot.flip;
+    // 머리는 침대 머리판 쪽 — 반전해 놓은 침대면 반대쪽. 쿼터뷰 침대는 긴 변의 위쪽 끝.
+    a.flip = a.spot.lie ? a.spot.lie.dir === 1 : !!a.spot.flip;
   } else if (b.needs === 'seat' && a.spot) {
     // 의자 앞에 도착하면 올라앉는다
     const at = seatSpot(a.spot);
@@ -635,6 +664,14 @@ export function updateWorld(world: World, dt: number) {
       p.y = clamp(p.y, bounds.y0, bounds.y1);
       p.vy *= -0.6;
     }
+    // 쿼터뷰 바닥 테두리에 닿으면 멈칫하며 안으로 돌아온다
+    const at = onFloor(bounds, p.x, p.y);
+    if (at.x !== p.x || at.y !== p.y) {
+      p.x = at.x;
+      p.y = at.y;
+      p.vx *= -0.6;
+      p.vy *= -0.6;
+    }
   }
 }
 
@@ -711,6 +748,8 @@ export function updateActor(a: Actor, now: number, dt: number, world: World) {
 
   const b = BY_ID[a.act];
   if (a.moving) {
+    // 목적지는 늘 바닥 안 — 바닥이 볼록한 마름모라 바닥 안에서 곧게 가면 밖으로 나가지 않는다
+    ({ x: a.tx, y: a.ty } = onFloor(bounds, a.tx, a.ty));
     const dx = a.tx - a.x;
     const dy = a.ty - a.y;
     const d = Math.hypot(dx, dy);
@@ -908,6 +947,7 @@ export function dropActor(a: Actor, now: number, world: World) {
   if (solid) a.y = (solid.box ?? solid).y1 + 3;
   a.x = clamp(a.x, bounds.x0, bounds.x1);
   a.y = clamp(a.y, bounds.y0, bounds.y1);
+  ({ x: a.x, y: a.y } = onFloor(bounds, a.x, a.y));
   a.spot = hits.find((s) => s.aff.includes('soft')) ?? null;
   const floor = ws
     .filter((w) => !BY_ID[w.id].needs && !BY_ID[w.id].roams)
@@ -949,6 +989,25 @@ function mirror(src: HTMLCanvasElement) {
   return c;
 }
 
+/**
+ * 가로로 누운 그림을 쿼터뷰 바닥의 사선(2:1, 약 26.6°)만큼 돌린다. 밀어 기울이면 머리가 찌그러져서
+ * 모양을 그대로 둔 채 돌리고, 도트가 번지지 않게 가까운 픽셀만 고른다(보간 없음).
+ * dir 1 이면 오른쪽 끝이, -1 이면 왼쪽 끝이 위로 올라간다. (cx, cy) 는 몸 가운데(버퍼 픽셀)로,
+ * 돌린 그림의 정가운데에 오게 한다.
+ */
+function rotateIso(src: HTMLCanvasElement, dir: 1 | -1, cx: number, cy: number) {
+  const size = 2 * Math.ceil(Math.hypot(Math.max(cx, src.width - cx), Math.max(cy, src.height - cy)));
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+  ctx.translate(size / 2, size / 2);
+  ctx.rotate(-dir * Math.atan(0.5));
+  ctx.drawImage(src, -Math.round(cx), -Math.round(cy));
+  return c;
+}
+
 /** 돌린 그림 위에 Z 를 똑바로 세워 그린다. 머리 위로 떠오르며 흐려진다. */
 function withSnore(c: HTMLCanvasElement, t0: number, headRight: boolean) {
   const ctx = c.getContext('2d')!;
@@ -959,7 +1018,12 @@ function withSnore(c: HTMLCanvasElement, t0: number, headRight: boolean) {
     // 좌표는 논리 픽셀로 정하고 아기 해상도(RES)만큼 키워 찍는다
     const x = headRight ? Math.round(c.width / RES - 17 - t * 3) : Math.round(14 + t * 3);
     const y = Math.round(10 - t * 7);
-    for (const [dx, dy] of Z) ctx.fillRect((x + dx) * RES, (y + dy) * RES, RES, RES);
+    // 소수 배율이라 칸 경계를 반올림한다(번지지 않게)
+    for (const [dx, dy] of Z) {
+      const x0 = Math.round((x + dx) * RES);
+      const y0 = Math.round((y + dy) * RES);
+      ctx.fillRect(x0, y0, Math.round((x + dx + 1) * RES) - x0, Math.round((y + dy + 1) * RES) - y0);
+    }
   }
   return c;
 }
@@ -977,7 +1041,34 @@ export function actorSprite(a: Actor) {
       list = buildRecordFrames(id, a.months, a.gender, variant).map(toCanvas);
       frameCache.set(key, list);
     }
-    return { img: list[a.frame % list.length], left: snap(a.x) - CX, top: snap(a.y) - G, width: W, height: H, flip: false };
+    const img = list[a.frame % list.length];
+    return { img, left: snap(a.x - CX), top: snap(a.y - G), ...artSize(img), flip: false };
+  }
+  if (a.act === 'sleep' && a.inBed && a.spot?.lie) {
+    // 쿼터뷰 침대 — 가로로 눕힌 그림을 침대 긴 변의 사선(2:1)으로 기울인다. 머리는 긴 변의 위쪽 끝.
+    const { dir } = a.spot.lie;
+    // 돌린(·뒤집은) 가로 그림에서 몸 가운데(논리 픽셀). 돌린 그림은 이 점이 정가운데에 온다.
+    const cx = dir === 1 ? H - LYING_CENTER.y : LYING_CENTER.y;
+    const cy = W - LYING_CENTER.x;
+    const key = `${a.months}:${a.gender}:sleep:iso:${dir}`;
+    let iso = frameCache.get(key);
+    if (!iso) {
+      const flat = buildFrames('sleep', a.months, a.gender, 'down', { noProps: true, noSnore: true });
+      iso = flat.map((f, i) => {
+        const turned = rotateLeft(toCanvas(f));
+        return withSnore(rotateIso(dir === 1 ? mirror(turned) : turned, dir, cx * RES, cy * RES), i / flat.length, dir === 1);
+      });
+      frameCache.set(key, iso);
+    }
+    const img = iso[a.frame % iso.length];
+    const half = img.width / RES / 2;
+    return {
+      img,
+      left: snap(a.x - half),
+      top: snap(a.y - half),
+      ...artSize(img),
+      flip: false,
+    };
   }
   if (a.act === 'sleep' && a.inBed && a.spot?.side) {
     // 옆으로 돌려 놓은 침대 — 원래 누운 그림이 머리가 위인 세로라 돌리지 않고 그대로 눕힌다
@@ -987,12 +1078,12 @@ export function actorSprite(a: Actor) {
       flat = buildFrames('sleep', a.months, a.gender, 'down', { noProps: true }).map(toCanvas);
       frameCache.set(key, flat);
     }
+    const img = flat[a.frame % flat.length];
     return {
-      img: flat[a.frame % flat.length],
+      img,
       left: snap(a.x - LYING_CENTER.x),
       top: snap(a.y - LYING_CENTER.y),
-      width: W,
-      height: H,
+      ...artSize(img),
       flip: false,
     };
   }
@@ -1016,8 +1107,7 @@ export function actorSprite(a: Actor) {
       img,
       left: snap(a.x - cx),
       top: snap(a.y - (W - LYING_CENTER.x)),
-      width: H,
-      height: W,
+      ...artSize(img),
       flip: false,
     };
   }
@@ -1025,16 +1115,24 @@ export function actorSprite(a: Actor) {
   const frame = STRIKE[a.act] ? Math.min(a.frame, list.length - 1) : a.frame % list.length;
   return {
     img: list[frame],
-    left: snap(a.x) - CX,
-    top: snap(a.y) - G,
-    width: W,
-    height: H,
+    left: snap(a.x - CX),
+    top: snap(a.y - G),
+    ...artSize(list[frame]),
     flip: a.flip,
   };
 }
 
-/** 아기는 RES 배 촘촘하게 그리므로 위치도 그 격자(1/RES 논리 픽셀)에 맞춰 더 부드럽게 움직인다. */
+/**
+ * 아기는 RES 배 촘촘하게 그리므로 위치도 그 격자(1/RES 논리 픽셀)에 맞춘다 — 방·가구 도트와 같은 격자라
+ * 도트가 반 칸씩 어긋나 번지지 않는다. 기준점(CX·G)을 뺀 뒤에 맞춰야 그림 왼쪽 위가 격자에 놓인다.
+ */
 const snap = (v: number) => Math.round(v * RES) / RES;
+
+/**
+ * 그릴 크기(논리 픽셀) — 그림 픽셀 ÷ RES. 논리 크기(W·H)로 그리면 반올림한 버퍼 크기와 조금 달라
+ * 한 줄씩 늘거나 줄며 도트 굵기가 흔들린다.
+ */
+const artSize = (img: HTMLCanvasElement) => ({ width: img.width / RES, height: img.height / RES });
 
 /** 코드로 그린 장난감 그림과 위치. 아이템 그림이 없을 때(어드민 미리보기 등) 쓴다. */
 export function propSprite(p: Prop) {

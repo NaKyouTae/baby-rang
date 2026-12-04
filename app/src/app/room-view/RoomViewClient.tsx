@@ -9,7 +9,10 @@ import { useWindowSky } from '../home/_components/useWindowSky';
 
 type ViewData = {
   child: { id: string; name: string; gender: string; birthDate: string };
-  room: { wallpaper: { imageUrl: string | null } | null; flooring: { imageUrl: string | null } | null } | null;
+  room: {
+    wallpaper: { imageUrl: string | null; pixelArt?: boolean } | null;
+    flooring: { imageUrl: string | null; pixelArt?: boolean } | null;
+  } | null;
   placements: ServerPlacement[];
 };
 
@@ -78,6 +81,8 @@ export default function RoomViewClient() {
         kids={kids}
         wallpaperUrl={data.room?.wallpaper?.imageUrl ?? null}
         flooringUrl={data.room?.flooring?.imageUrl ?? null}
+        wallpaperPixelArt={data.room?.wallpaper?.pixelArt ?? false}
+        flooringPixelArt={data.room?.flooring?.pixelArt ?? false}
         placements={placements}
         editing={false}
         onMovePlacement={noop}

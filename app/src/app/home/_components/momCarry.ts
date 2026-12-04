@@ -9,7 +9,7 @@
  * 어드민 모델링 페이지(admin/src/app/(admin)/modeling/momCarry.ts)와 같은 파일이다. 한쪽을 고치면 다른 쪽에도 그대로 복사한다.
  */
 
-import { dropActor, moveHeldActor, pickUpActor, type Actor, type World } from './babyActor';
+import { dropActor, moveHeldActor, onFloor, pickUpActor, type Actor, type World } from './babyActor';
 import type { Facing } from './babySprite';
 
 type Point = { x: number; y: number };
@@ -113,7 +113,12 @@ function besideSpot(p: Point, world: World, prefer: 1 | -1): { at: Point; side: 
   // 엄마가 prefer 쪽에 서면 아기는 반대쪽에 있다
   const boxes = obstacles(world);
   const spot = (sd: number) => ({ x: p.x + sd * BESIDE, y: clamp(y, bounds.y0, bounds.y1 + 2) });
-  const bad = (q: Point) => q.x < bounds.x0 - 4 || q.x > bounds.x1 + 4 || boxes.some((b) => inside(q, b));
+  // 바닥 마름모에서 크게 벗어나는 쪽도 피한다(벽 앞 허공에 서지 않게)
+  const offFloor = (q: Point) => {
+    const f = onFloor(bounds, q.x, q.y);
+    return Math.hypot(f.x - q.x, f.y - q.y) > 6;
+  };
+  const bad = (q: Point) => q.x < bounds.x0 - 4 || q.x > bounds.x1 + 4 || offFloor(q) || boxes.some((b) => inside(q, b));
   let side: 1 | -1 = prefer;
   if (bad(spot(side)) && !bad(spot(-side))) side = (-prefer) as 1 | -1;
   let at = spot(side);

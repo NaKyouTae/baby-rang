@@ -186,18 +186,21 @@ export function pickBehavior(months: number, rand = Math.random, exclude: Behavi
 type P = [number, number];
 
 /**
- * 아기 스프라이트의 해상도 배율. 스타듀풍은 방과 같은 굵은 픽셀이 그림체라 1 이다.
- * 아기만 더 촘촘하게 그리고 싶어지면 이 값을 올리면 된다(캔버스·위치 계산은 이미 이 값을 따른다).
+ * 아기·엄마 스프라이트의 해상도 배율 — 방 픽셀 1개에 그림 픽셀 몇 개.
+ * 방·가구 도트(isoRoom.ts 의 ART, 하보 기본 칸 64×32)와 같은 2 라 한 화면의 도트 크기가 같다.
+ * 몸(타원·캡슐)은 이 해상도로 촘촘하게 그려지고, 손으로 찍은 머리 그림은 다시 찍는다(stampHead).
  */
-export const RES = 1;
+export const RES = 2;
 
 /** w·h 는 논리 크기. 실제 버퍼는 r 배다. */
 export function makeBuf(w = W, h = H, r = 1): Buf {
-  return { data: new Uint8ClampedArray(w * r * h * r * 4), w: w * r, h: h * r, r };
+  const bw = Math.round(w * r);
+  const bh = Math.round(h * r);
+  return { data: new Uint8ClampedArray(bw * bh * 4), w: bw, h: bh, r };
 }
 
-/** 외곽선 두께(논리 픽셀). 촘촘하게 그릴 때는 가는 한 줄이 되도록 줄인다. */
-const lineOf = (buf: Buf) => ((buf.r ?? 1) > 1 ? 0.45 : 0.9);
+/** 외곽선 두께(논리 픽셀). 촘촘하게 그릴 때는 도트 한 줄 남짓이 되도록 줄인다. */
+const lineOf = (buf: Buf) => ((buf.r ?? 1) > 1 ? 1 / (buf.r ?? 1) + 0.1 : 0.9);
 
 const rgbCache = new Map<string, [number, number, number]>();
 function rgb(hex: string): [number, number, number] {
@@ -212,9 +215,10 @@ function rgb(hex: string): [number, number, number] {
 /** 논리 픽셀 하나 — 촘촘한 격자에서는 r×r 칸을 칠한다. */
 function px(buf: Buf, x: number, y: number, hex: string, alpha = 255) {
   const r = buf.r ?? 1;
-  const x0 = Math.round(x * r);
-  const y0 = Math.round(y * r);
-  for (let yy = 0; yy < r; yy++) for (let xx = 0; xx < r; xx++) dot(buf, x0 + xx, y0 + yy, hex, alpha);
+  // 소수 배율(1.6)이면 칸마다 1~2픽셀 — 칸 경계를 반올림해 이웃 칸과 겹치거나 틈이 나지 않게 한다
+  for (let yy = Math.round(y * r); yy < Math.round((y + 1) * r); yy++) {
+    for (let xx = Math.round(x * r); xx < Math.round((x + 1) * r); xx++) dot(buf, xx, yy, hex, alpha);
+  }
 }
 
 /** 버퍼 픽셀 하나. 반투명은 아래 픽셀과 섞는다 — 덮어쓰면 그림자 자리에 구멍이 난다. */
@@ -242,8 +246,8 @@ function dot(buf: Buf, xi: number, yi: number, hex: string, alpha = 255) {
 
 function rect(buf: Buf, x: number, y: number, w: number, h: number, hex: string) {
   const r = buf.r ?? 1;
-  for (let yy = Math.round(y) * r; yy < Math.round(y + h) * r; yy++) {
-    for (let xx = Math.round(x) * r; xx < Math.round(x + w) * r; xx++) dot(buf, xx, yy, hex);
+  for (let yy = Math.round(Math.round(y) * r); yy < Math.round(Math.round(y + h) * r); yy++) {
+    for (let xx = Math.round(Math.round(x) * r); xx < Math.round(Math.round(x + w) * r); xx++) dot(buf, xx, yy, hex);
   }
 }
 
@@ -627,9 +631,74 @@ function head(k: Ctx, c: P, body: Facing) {
   const cx = SD_HEAD_C[facing][0];
   const left = Math.round(c[0] - (flip ? last - cx : cx));
   const top = Math.round(c[1] - SD_HEAD_C[facing][1]);
-  map.forEach((row, y) =>
-    row.forEach((ch, x) => ch !== '.' && px(k.buf, left + (flip ? last - x : x), top + y, SD_COLOR[ch])),
-  );
+  stampHead(k.buf, map, left, top, flip);
+}
+
+/** 머리 그림 글자 → 바깥 테두리 색 글자. 바깥 윤곽(K·k)을 다시 그을 때 재질에 맞는 색을 쓴다. */
+const HEAD_OUTLINE: Record<string, string> = {
+  K: 'K', h: 'K', H: 'K', L: 'K', O: 'K', o: 'K',
+  k: 'k', s: 'k', S: 'k', P: 'k', E: 'k', T: 'k',
+  y: 'y', Y: 'y', w: 'y',
+};
+
+/**
+ * 손픽셀 머리를 찍는다. 배율이 1 이면 글자 하나 = 픽셀 하나.
+ * 소수 배율(1.6)이면 글자 칸을 그대로 키우면 칸마다 1·2픽셀이 섞이고 바깥 윤곽이 2픽셀로 굵어져
+ * 가는 윤곽의 몸과 따로 놀아 보인다. 그래서
+ *   1) 바깥 윤곽 글자(K·k 가 빈칸과 닿는 칸)를 안쪽 재질로 메운 그림을 촘촘한 격자에 가장 가까운 칸으로 옮기고
+ *   2) 그 그림의 가장자리 한 픽셀에 윤곽을 새로 긋는다 — 몸과 같은 한 픽셀 윤곽이 된다.
+ * 눈·볼·쪽쪽이 같은 안쪽 글자는 그대로 옮긴다.
+ */
+function stampHead(buf: Buf, map: string[][], left: number, top: number, flip: boolean) {
+  const rows = map.length;
+  const cols = map[0].length;
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= cols || y >= rows ? '.' : map[y][flip ? cols - 1 - x : x]);
+  const r = buf.r ?? 1;
+  if (r === 1) {
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (at(x, y) !== '.') px(buf, left + x, top + y, SD_COLOR[at(x, y)]);
+    return;
+  }
+  // 1) 바깥 윤곽 칸을 이웃한 안쪽 글자로 메운다
+  const outer = (x: number, y: number) =>
+    'Kk'.includes(at(x, y)) && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => at(x + dx, y + dy) === '.');
+  const fill = (x: number, y: number) => {
+    const ch = at(x, y);
+    if (ch === '.' || !outer(x, y)) return ch;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      const n = at(x + dx, y + dy);
+      if (n !== '.' && !'Kk'.includes(n)) return n;
+    }
+    return ch;
+  };
+  const x0 = Math.round(left * r);
+  const y0 = Math.round(top * r);
+  const w = Math.round((left + cols) * r) - x0;
+  const h = Math.round((top + rows) * r) - y0;
+  // 촘촘한 칸 → 가장 가까운 글자 칸
+  const cell = (u: number, v: number) => [Math.floor((u + 0.5) / r), Math.floor((v + 0.5) / r)];
+  const grid: string[] = new Array(w * h).fill('.');
+  for (let v = 0; v < h; v++) {
+    for (let u = 0; u < w; u++) {
+      const [cx, cy] = cell(u, v);
+      grid[v * w + u] = fill(cx, cy);
+    }
+  }
+  const empty = (u: number, v: number) => u < 0 || v < 0 || u >= w || v >= h || grid[v * w + u] === '.';
+  for (let v = 0; v < h; v++) {
+    for (let u = 0; u < w; u++) {
+      const ch = grid[v * w + u];
+      if (ch === '.') continue;
+      // 2) 가장자리 한 픽셀 — 원래 윤곽 글자가 있던 자리면 그 색, 아니면 재질의 윤곽색
+      const edge = empty(u + 1, v) || empty(u - 1, v) || empty(u, v + 1) || empty(u, v - 1);
+      let out = ch;
+      if (edge) {
+        const [cx, cy] = cell(u, v);
+        const orig = at(cx, cy);
+        out = 'Kk'.includes(orig) ? orig : (HEAD_OUTLINE[ch] ?? ch);
+      }
+      dot(buf, x0 + u, y0 + v, SD_COLOR[out]);
+    }
+  }
 }
 
 /** 옆모습 표정 — 졸린 눈, 쪽쪽이 뺀 입(옆얼굴 턱선을 새로 찍는다). 눈은 x 12 의 8~9줄. */

@@ -11,7 +11,7 @@
  * 어드민 모델링 페이지(admin/src/app/(admin)/modeling/momSprite.ts)와 같은 파일이다. 한쪽을 고치면 다른 쪽에도 그대로 복사한다.
  */
 
-import type { Buf, Facing, Gender } from './babySprite';
+import { RES, type Buf, type Facing, type Gender } from './babySprite';
 
 export const MOM_W = 36;
 export const MOM_H = 60;
@@ -39,11 +39,18 @@ const PACI = '#FFCF3A';
 
 // ───────────────────────── 찍기 ─────────────────────────
 
+/**
+ * 좌표·크기는 논리 픽셀(방 픽셀)로 다루고, 칠할 때만 아기와 같은 해상도(RES)의 촘촘한 격자에 찍는다.
+ * 방·가구 도트와 같은 크기의 도트가 된다.
+ */
 function makeBuf(): Buf {
-  return { data: new Uint8ClampedArray(MOM_W * MOM_H * 4), w: MOM_W, h: MOM_H, r: 1 };
+  const w = Math.round(MOM_W * RES);
+  const h = Math.round(MOM_H * RES);
+  return { data: new Uint8ClampedArray(w * h * 4), w, h, r: RES };
 }
 
-function dot(buf: Buf, x: number, y: number, hex: string) {
+/** 버퍼 픽셀 하나 */
+function put(buf: Buf, x: number, y: number, hex: string) {
   if (x < 0 || y < 0 || x >= buf.w || y >= buf.h) return;
   const i = (y * buf.w + x) * 4;
   buf.data[i] = parseInt(hex.slice(1, 3), 16);
@@ -52,24 +59,39 @@ function dot(buf: Buf, x: number, y: number, hex: string) {
   buf.data[i + 3] = 255;
 }
 
+/** 논리 픽셀 하나 — 촘촘한 격자에서 그 칸이 덮는 픽셀을 칠한다 */
+function dot(buf: Buf, x: number, y: number, hex: string) {
+  const r = buf.r ?? 1;
+  for (let yy = Math.round(y * r); yy < Math.round((y + 1) * r); yy++) {
+    for (let xx = Math.round(x * r); xx < Math.round((x + 1) * r); xx++) put(buf, xx, yy, hex);
+  }
+}
+
 function rect(buf: Buf, x: number, y: number, w: number, h: number, hex: string) {
-  for (let yy = Math.round(y); yy < Math.round(y + h); yy++) for (let xx = Math.round(x); xx < Math.round(x + w); xx++) dot(buf, xx, yy, hex);
+  const r = buf.r ?? 1;
+  for (let yy = Math.round(y * r); yy < Math.round((y + h) * r); yy++) {
+    for (let xx = Math.round(x * r); xx < Math.round((x + w) * r); xx++) put(buf, xx, yy, hex);
+  }
 }
 
 function ell(buf: Buf, cx: number, cy: number, rx: number, ry: number, hex: string) {
   if (rx <= 0 || ry <= 0) return;
-  for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
-    for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-      const dx = (x + 0.5 - cx) / rx;
-      const dy = (y + 0.5 - cy) / ry;
-      if (dx * dx + dy * dy <= 1) dot(buf, x, y, hex);
+  const s = buf.r ?? 1;
+  for (let y = Math.floor((cy - ry) * s); y <= Math.ceil((cy + ry) * s); y++) {
+    for (let x = Math.floor((cx - rx) * s); x <= Math.ceil((cx + rx) * s); x++) {
+      const dx = ((x + 0.5) / s - cx) / rx;
+      const dy = ((y + 0.5) / s - cy) / ry;
+      if (dx * dx + dy * dy <= 1) put(buf, x, y, hex);
     }
   }
 }
 
+/** 외곽선 두께(논리 픽셀) — 촘촘한 격자에서 도트 한 줄 남짓 */
+const LINE = RES > 1 ? 1 / RES + 0.1 : 0.9;
+
 /** 외곽선 → 그늘 → 빛(위·왼쪽으로 살짝 민) 세 번 칠한 타원 */
 function blob(buf: Buf, cx: number, cy: number, rx: number, ry: number, t: Tone) {
-  ell(buf, cx, cy, rx + 0.9, ry + 0.9, t.line);
+  ell(buf, cx, cy, rx + LINE, ry + LINE, t.line);
   ell(buf, cx, cy, rx, ry, t.dark);
   ell(buf, cx - 0.3, cy - 0.3, rx - 0.5, ry - 0.5, t.light);
 }
@@ -81,15 +103,16 @@ function taper(buf: Buf, a: P, b: P, ra: number, rb: number, hex: string) {
   const vx = b[0] - a[0];
   const vy = b[1] - a[1];
   const ll = vx * vx + vy * vy || 1e-6;
-  for (let y = Math.floor(Math.min(a[1], b[1]) - r - 1); y <= Math.ceil(Math.max(a[1], b[1]) + r + 1); y++) {
-    for (let x = Math.floor(Math.min(a[0], b[0]) - r - 1); x <= Math.ceil(Math.max(a[0], b[0]) + r + 1); x++) {
-      const qx = x + 0.5 - a[0];
-      const qy = y + 0.5 - a[1];
+  const s = buf.r ?? 1;
+  for (let y = Math.floor((Math.min(a[1], b[1]) - r - 1) * s); y <= Math.ceil((Math.max(a[1], b[1]) + r + 1) * s); y++) {
+    for (let x = Math.floor((Math.min(a[0], b[0]) - r - 1) * s); x <= Math.ceil((Math.max(a[0], b[0]) + r + 1) * s); x++) {
+      const qx = (x + 0.5) / s - a[0];
+      const qy = (y + 0.5) / s - a[1];
       const t = Math.min(1, Math.max(0, (qx * vx + qy * vy) / ll));
       const dx = qx - vx * t;
       const dy = qy - vy * t;
       const rr = ra + (rb - ra) * t;
-      if (rr > 0 && dx * dx + dy * dy <= rr * rr) dot(buf, x, y, hex);
+      if (rr > 0 && dx * dx + dy * dy <= rr * rr) put(buf, x, y, hex);
     }
   }
 }
@@ -99,7 +122,7 @@ function limb(buf: Buf, pts: P[], rads: number[], t: Tone) {
   const seg = (fn: (a: P, b: P, ra: number, rb: number) => void) => {
     for (let i = 0; i < pts.length - 1; i++) fn(pts[i], pts[i + 1], rads[i], rads[i + 1]);
   };
-  seg((a, b, ra, rb) => taper(buf, a, b, ra + 0.9, rb + 0.9, t.line));
+  seg((a, b, ra, rb) => taper(buf, a, b, ra + LINE, rb + LINE, t.line));
   seg((a, b, ra, rb) => taper(buf, a, b, ra, rb, t.dark));
   seg((a, b, ra, rb) => taper(buf, [a[0] - 0.3, a[1] - 0.3], [b[0] - 0.3, b[1] - 0.3], ra - 0.45, rb - 0.45, t.light));
 }

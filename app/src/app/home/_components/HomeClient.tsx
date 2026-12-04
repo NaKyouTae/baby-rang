@@ -22,12 +22,14 @@ import {
   hOf,
   imageOf,
   nextTurn,
+  pixelFields,
   preloadSprites,
   wOf,
   type Placement,
   type ServerPlacement,
 } from './placements';
-import { ROOM_W_TILES, TILE, VIEW_MARGIN_TILES, WALL_SHIFT, WALL_TILES } from './tiles';
+import { TILE, WALL_SHIFT } from './tiles';
+import { anchorToTile, isoRoom, isWallItem, snapFloor, snapWall, wallBaseY } from './isoRoom';
 import RoomChrome, {
   ACTION_LABEL,
   DEFAULT_MENU,
@@ -157,7 +159,8 @@ function saveMenuToServer(menu: ActionId[]) {
   });
 }
 
-type Slot = { id: string; imageUrl: string | null } | null;
+/** 벽지·바닥재. pixelArt 면 쿼터뷰 도트 무늬라 1:1 로 깐다(예전 저장값에는 없다). */
+type Slot = { id: string; imageUrl: string | null; pixelArt?: boolean } | null;
 type Slots = { wallpaper: Slot; flooring: Slot };
 const EMPTY_SLOTS: Slots = { wallpaper: null, flooring: null };
 
@@ -268,6 +271,21 @@ function itemsToBuy(
     .filter(([id, n]) => n > (was.get(id) ?? 0))
     .map(([id]) => catalog.get(id))
     .filter((item): item is RoomItem => !!item && item.priceCoins > 0 && !owned.has(item.id));
+}
+
+/**
+ * 새로 놓는 아이템의 처음 자리(칸 좌표, 방 왼쪽 끝이 0).
+ * 벽에 거는 것은 왼쪽 벽 가운데쯤, 나머지는 바닥 한가운데 격자 점에 아랫변 가운데를 둔다.
+ */
+function initialTile(item: RoomItem) {
+  const r = isoRoom(0);
+  const pw = item.tileW * TILE;
+  const ph = item.tileH * TILE;
+  const wx = r.cx - 96;
+  const a = isWallItem(item)
+    ? snapWall(r, wx, wallBaseY(r, wx) - 24, pw, ph)
+    : snapFloor(r, r.cx, (r.back.y + r.front.y) / 2, pw / 2, pw / 2);
+  return anchorToTile(0, a, pw, ph);
 }
 
 /**
@@ -561,6 +579,7 @@ export default function HomeClient() {
               sideTileW: item.sideTileW ?? null,
               sideTileH: item.sideTileH ?? null,
               backImageUrl: item.backImageUrl ?? null,
+              ...pixelFields(item),
             };
           }),
         );
@@ -568,7 +587,10 @@ export default function HomeClient() {
         // 이미지를 줄여 다시 올리면 주소가 바뀌는데, 예전 주소를 들고 있으면 계속 큰 원본을 받는다.
         const fresh = (slot: Slot): Slot => {
           const item = slot && byId.get(slot.id);
-          return item && item.imageUrl !== slot.imageUrl ? { ...slot, imageUrl: item.imageUrl } : slot;
+          const pixelArt = item?.pixelArt ?? false;
+          return item && (item.imageUrl !== slot.imageUrl || pixelArt !== (slot.pixelArt ?? false))
+            ? { ...slot, imageUrl: item.imageUrl, pixelArt }
+            : slot;
         };
         setSlots((prev) => {
           const next = { wallpaper: fresh(prev.wallpaper), flooring: fresh(prev.flooring) };
@@ -584,8 +606,8 @@ export default function HomeClient() {
   const applyRoom = useCallback(
     (data: Pick<RoomChange<unknown>, 'room' | 'placements' | 'version'>) => {
       const loaded = ((data.placements ?? []) as ServerPlacement[]).map(fromServerPlacement);
-      const toSlot = (it?: { id: string; imageUrl: string | null } | null): Slot =>
-        it ? { id: it.id, imageUrl: it.imageUrl } : null;
+      const toSlot = (it?: { id: string; imageUrl: string | null; pixelArt?: boolean } | null): Slot =>
+        it ? { id: it.id, imageUrl: it.imageUrl, pixelArt: it.pixelArt ?? false } : null;
       const nextSlots: Slots = {
         wallpaper: toSlot(data.room?.wallpaper),
         flooring: toSlot(data.room?.flooring),
@@ -1059,7 +1081,7 @@ export default function HomeClient() {
     // 각각 하나씩만 적용된다.
     const slot = SLOT_OF[item.category];
     if (slot) {
-      setSlots((prev) => ({ ...prev, [slot]: { id: item.id, imageUrl: item.imageUrl } }));
+      setSlots((prev) => ({ ...prev, [slot]: { id: item.id, imageUrl: item.imageUrl, pixelArt: item.pixelArt ?? false } }));
       return;
     }
 
@@ -1074,12 +1096,9 @@ export default function HomeClient() {
         spriteKey: item.spriteKey,
         imageUrl: item.imageUrl,
         category: item.category,
-        // 반 칸 단위로 놓을 수 있어 폭이 홀수여도 방 정가운데에 놓인다
-        tileX: Math.max(0, (ROOM_W_TILES - item.tileW) / 2),
-        // 벽에 거는 것(창문·액자)은 벽 쪽에, 나머지는 바닥 가운데에 놓는다.
-        // 창문이 바닥 한가운데 떨어지면 뭘 잘못한 줄 안다.
-        // 벽 위쪽 — 맨 위는 상단 카드에 가리므로 3번째 줄부터
-        tileY: item.surface === 'WALL' ? Math.max(3, WALL_TILES - 8) : WALL_TILES + 2,
+        // 벽에 거는 것(창문·액자)은 왼쪽 벽 가운데에, 나머지는 바닥 한가운데에 놓는다.
+        // 창문이 바닥 한가운데 떨어지면 뭘 잘못한 줄 안다. 격자에 붙이는 건 방이 그릴 때 한다(PixelScreen).
+        ...initialTile(item),
         tileW: item.tileW,
         tileH: item.tileH,
         flipX: false,
@@ -1091,6 +1110,7 @@ export default function HomeClient() {
         sideTileW: item.sideTileW ?? null,
         sideTileH: item.sideTileH ?? null,
         backImageUrl: item.backImageUrl ?? null,
+        ...pixelFields(item),
       },
     ]);
   }, []);
@@ -1117,14 +1137,10 @@ export default function HomeClient() {
         const next: Placement = { ...p, ...turn };
         const nw = wOf(next);
         const nh = hOf(next);
+        // 아랫변 가운데를 그대로 둔다. 바닥 밖으로 나가면 방이 그릴 때 격자 안으로 붙인다.
         return {
           ...next,
-          // 방 밖 여백(무대 양옆 2칸)까지 놓을 수 있다. 화면 밖은 그릴 때 안으로 당긴다.
-          // 반 칸 단위로 놓을 수 있어 가운데를 그대로 유지한다
-          tileX: Math.min(
-            Math.max(-VIEW_MARGIN_TILES, p.tileX + (wOf(p) - nw) / 2),
-            ROOM_W_TILES + VIEW_MARGIN_TILES - nw,
-          ),
+          tileX: p.tileX + (wOf(p) - nw) / 2,
           tileY: Math.max(0, p.tileY + hOf(p) - nh),
         };
       }),
@@ -1151,6 +1167,8 @@ export default function HomeClient() {
         kids={roomKids}
         wallpaperUrl={slots.wallpaper?.imageUrl ?? null}
         flooringUrl={slots.flooring?.imageUrl ?? null}
+        wallpaperPixelArt={slots.wallpaper?.pixelArt ?? false}
+        flooringPixelArt={slots.flooring?.pixelArt ?? false}
         placements={placements}
         editing={editing}
         onMovePlacement={handleMovePlacement}
@@ -1213,7 +1231,6 @@ export default function HomeClient() {
         coins={coins}
         menu={menu ?? []}
         onChangeMenu={handleChangeMenu}
-        babyMonths={age.months}
       />
 
       <MyPage
