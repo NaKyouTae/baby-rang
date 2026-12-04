@@ -553,7 +553,7 @@ async function seedRoom(groupId: string) {
     skipDuplicates: true,
   });
   const room = await prisma.room.upsert({
-    where: { groupId },
+    where: { groupId_cellX_cellY: { groupId, cellX: 0, cellY: 0 } },
     create: {
       groupId,
       wallpaperItemId: wallpaper.id,

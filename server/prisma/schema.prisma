@@ -527,7 +527,7 @@ model Group {
   roomItemOwnerships RoomItemOwnership[]
   coinLedgers        CoinLedger[]
   adRewards          AdReward[]
-  room               Room?
+  rooms              Room[]
 
   @@index([ownerId])
   @@map("groups")
@@ -709,9 +709,17 @@ model RoomItem {
 /// 아이가 여럿이어도 보호자는 한 사람이라 방은 하나다 — 그 가족의 아이가 모두 이 방에 나온다.
 model Room {
   id              String   @id @default(uuid())
-  groupId         String   @unique
+  groupId         String
+  /// 가족의 방은 육각형 셀(바닥 + 뒤쪽 두 벽) 여러 개를 벌집처럼 붙인 것이다.
+  /// 셀 좌표는 육각 격자의 축 좌표 — cellX 는 오른쪽, cellY 는 오른쪽 아래 줄.
+  /// 처음 방은 (0, 0) 이고, 새 방은 이미 있는 방과 한 변을 맞대는 자리(이웃 여섯)에만 붙인다.
+  cellX           Int      @default(0)
+  cellY           Int      @default(0)
+  /// 메인 방 — 아이들이 지내고, 홈과 꾸미기에서 먼저 보이는 방. 가족에 하나뿐이다.
+  /// 표시된 방이 없으면 처음 방 (0, 0) 이 메인이다.
+  isMain          Boolean  @default(false)
   /// 벽지·바닥재는 자리가 고정돼 있어 '놓는' 게 아니라 '바꾸는' 것이다.
-  /// 방은 하나뿐이고 그 안의 벽지·바닥만 교체된다.
+  /// 방마다 그 안의 벽지·바닥만 교체된다.
   /// 창문은 벽 아무 데나 걸 수 있어 배치(RoomPlacement)로 다룬다.
   wallpaperItemId String?
   flooringItemId  String?
@@ -725,6 +733,8 @@ model Room {
   flooring   RoomItem?       @relation("roomFlooring", fields: [flooringItemId], references: [id])
   placements RoomPlacement[]
 
+  @@unique([groupId, cellX, cellY])
+  @@index([groupId])
   @@map("rooms")
 }
 
@@ -784,7 +794,7 @@ model CoinLedger {
   groupId   String
   /// 적립은 양수, 사용은 음수.
   delta     Int
-  /// 'PURCHASE'(충전) | 'SPEND'(아이템 구매) | 'REWARD'(기록 보상) | 'AD_REWARD'(광고 시청) 등
+  /// 'PURCHASE'(충전) | 'SPEND'(아이템 구매) | 'ROOM'(방 추가) | 'REWARD'(기록 보상) | 'AD_REWARD'(광고 시청) 등
   reason    String
   paymentId String?  @unique
   itemId    String?

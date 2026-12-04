@@ -344,7 +344,13 @@ export class InventoryService {
         orderBy: { createdAt: 'desc' },
         take,
         skip,
-        select: { id: true, delta: true, itemId: true, createdAt: true },
+        select: {
+          id: true,
+          delta: true,
+          reason: true,
+          itemId: true,
+          createdAt: true,
+        },
       }),
       this.prisma.coinLedger.count({ where }),
     ]);
@@ -363,7 +369,11 @@ export class InventoryService {
     return {
       items: rows.map((r) => ({
         id: r.id,
-        name: (r.itemId && names.get(r.itemId)) || '아이템',
+        // 방 추가(ROOM)는 아이템이 없다
+        name:
+          r.reason === 'ROOM'
+            ? '방 추가'
+            : (r.itemId && names.get(r.itemId)) || '아이템',
         coins: Math.abs(r.delta),
         at: r.createdAt,
       })),

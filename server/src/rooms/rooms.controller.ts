@@ -11,7 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { RoomsService } from './rooms.service';
+import { RoomsService, parseCell, parseCellOrNull } from './rooms.service';
 import { InventoryService } from './inventory.service';
 
 // 저장한 기기의 소켓 id. 그 기기에는 변경 알림을 다시 보내지 않는다.
@@ -90,9 +90,51 @@ export class RoomsController {
     return this.inventory.purchase(req.user.id, childId, itemId);
   }
 
+  /** cellX·cellY 로 가족의 방(셀) 하나를 고른다. 없으면 메인 방이다. */
   @Get(':childId')
-  find(@Req() req, @Param('childId') childId: string) {
-    return this.service.find(req.user.id, childId);
+  find(
+    @Req() req,
+    @Param('childId') childId: string,
+    @Query('cellX') cellX?: string,
+    @Query('cellY') cellY?: string,
+  ) {
+    return this.service.find(
+      req.user.id,
+      childId,
+      parseCellOrNull(cellX, cellY),
+    );
+  }
+
+  /** 메인 방을 바꾼다 — 아이들이 지내고 먼저 보이는 방. */
+  @Put(':childId/main')
+  setMain(
+    @Req() req,
+    @Param('childId') childId: string,
+    @Body() body: any,
+    @Headers(SOCKET_ID_HEADER) originSocketId?: string,
+  ) {
+    return this.service.setMain(
+      req.user.id,
+      childId,
+      parseCell(body?.cellX ?? 0, body?.cellY ?? 0),
+      originSocketId,
+    );
+  }
+
+  /** 이미 있는 방 옆에 빈 방(셀)을 하나 붙인다. 새 방의 GET 응답을 돌려준다. */
+  @Post(':childId/cells')
+  addCell(
+    @Req() req,
+    @Param('childId') childId: string,
+    @Body() body: any,
+    @Headers(SOCKET_ID_HEADER) originSocketId?: string,
+  ) {
+    return this.service.addCell(
+      req.user.id,
+      childId,
+      parseCell(body?.cellX ?? 0, body?.cellY ?? 0),
+      originSocketId,
+    );
   }
 
   /** 방 전체를 한 번에 덮어쓴다. 부분 수정은 받지 않는다 — 겹침 검사 때문. */
@@ -107,6 +149,7 @@ export class RoomsController {
       req.user.id,
       childId,
       {
+        cell: parseCell(body?.cellX, body?.cellY),
         version: Number(body?.version ?? 0),
         wallpaperItemId: body?.wallpaperItemId ?? null,
         flooringItemId: body?.flooringItemId ?? null,

@@ -37,7 +37,9 @@ export class RoomViewController {
   @Get()
   @UseGuards(AdminGuard)
   async list() {
+    // 가족마다 한 줄 — 방(셀)이 여럿이어도 첫 방으로 연다
     const rooms = await this.prisma.room.findMany({
+      where: { cellX: 0, cellY: 0 },
       orderBy: { updatedAt: 'desc' },
       select: {
         updatedAt: true,
