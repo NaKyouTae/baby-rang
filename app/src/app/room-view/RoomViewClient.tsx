@@ -7,8 +7,13 @@ import PixelScreen from '../home/_components/PixelScreen';
 import { fromServerPlacement, imageOf, preloadSprites, type ServerPlacement } from '../home/_components/placements';
 import { useWindowSky } from '../home/_components/useWindowSky';
 
+type Kid = { id: string; name: string; gender: string; birthDate: string };
+
 type ViewData = {
-  child: { id: string; name: string; gender: string; birthDate: string };
+  /** 방은 가족마다 하나라 그 가족의 아이가 모두 온다 */
+  kids?: Kid[];
+  /** 가족 방으로 바뀌기 전 서버는 아이 하나만 준다 */
+  child?: Kid;
   room: {
     wallpaper: { imageUrl: string | null; pixelArt?: boolean } | null;
     flooring: { imageUrl: string | null; pixelArt?: boolean } | null;
@@ -50,16 +55,12 @@ export default function RoomViewClient() {
 
   const kids = useMemo(
     () =>
-      data
-        ? [
-            {
-              id: data.child.id,
-              name: data.child.name,
-              gender: data.child.gender,
-              months: calcChildAge(data.child.birthDate).months,
-            },
-          ]
-        : [],
+      (data?.kids ?? (data?.child ? [data.child] : [])).map((k) => ({
+        id: k.id,
+        name: k.name,
+        gender: k.gender,
+        months: calcChildAge(k.birthDate).months,
+      })),
     [data],
   );
 

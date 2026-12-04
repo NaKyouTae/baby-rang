@@ -99,6 +99,8 @@ interface Props {
 
 export interface RoomReaction {
   key: number;
+  /** 기록한 아이. 방에는 가족의 아이가 모두 있어 그 아이만 반응한다. 없으면 모두 반응한다. */
+  kidId?: string;
   id: RecordId;
   variant: DiaperVariant;
 }
@@ -256,7 +258,7 @@ export default function PixelScreen(props: Props) {
   const reactRef = useRef<(r: RoomReaction) => void>(() => {});
   const attractRef = useRef<(itemId: string) => void>(() => {});
 
-  // 기록 반응 — 다둥이면 방에 있는 아이 모두가 같은 반응을 한다
+  // 기록 반응 — 기록한 아이만 반응한다
   useEffect(() => {
     if (reaction) reactRef.current(reaction);
   }, [reaction]);
@@ -631,7 +633,8 @@ export default function PixelScreen(props: Props) {
     };
     reactRef.current = (r) => {
       const now = performance.now();
-      for (const b of babies) {
+      for (const [i, b] of babies.entries()) {
+        if (r.kidId && list[i].id !== r.kidId) continue;
         // 보호자가 옮기는 중이거나 사용자가 들고 있으면 반응은 건너뛴다
         if (carries.has(b) || b.held) continue;
         reactActor(b, r.id, r.variant, now, REACTION_MS);

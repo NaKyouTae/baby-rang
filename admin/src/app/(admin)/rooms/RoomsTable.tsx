@@ -10,10 +10,10 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { formatDateTime } from "@/lib/utils";
 
 export type RoomRow = {
+  /** 방을 열 때 티켓을 받는 아이. 어느 아이로 열어도 같은 가족 방이다. */
   childId: string;
-  childName: string;
-  gender: string;
-  birthDate: string;
+  /** 방은 가족마다 하나라 그 가족의 아이가 모두 나온다 */
+  kids: { id: string; name: string; gender: string; birthDate: string }[];
   owner: { id: string; name: string | null; email: string | null } | null;
   memberCount: number;
   placements: number;
@@ -34,19 +34,23 @@ function monthsOf(birthDate: string) {
   return Math.max(0, (n.getFullYear() - b.getFullYear()) * 12 + n.getMonth() - b.getMonth() - (n.getDate() < b.getDate() ? 1 : 0));
 }
 
+const namesOf = (r: RoomRow) => r.kids.map((k) => k.name).join(", ");
+
 const columns: ColumnDef<RoomRow>[] = [
   {
     id: "child",
-    accessorFn: (r) => `${r.childName} ${r.owner?.name ?? ""} ${r.owner?.email ?? ""}`,
+    accessorFn: (r) => `${namesOf(r)} ${r.owner?.name ?? ""} ${r.owner?.email ?? ""}`,
     header: ({ column }) => <SortHeader label="아기" column={column} />,
-    sortingFn: (a, b) => a.original.childName.localeCompare(b.original.childName, "ko"),
+    sortingFn: (a, b) => namesOf(a.original).localeCompare(namesOf(b.original), "ko"),
     enableHiding: false,
     meta: { label: "아기" },
     cell: ({ row: { original: r } }) => (
       <div>
-        <div className="font-medium">{r.childName}</div>
+        <div className="font-medium">{namesOf(r)}</div>
         <div className="text-xs text-muted-foreground">
-          {r.gender === "female" ? "여아" : r.gender === "male" ? "남아" : "-"} · {monthsOf(r.birthDate)}개월
+          {r.kids
+            .map((k) => `${k.gender === "female" ? "여아" : k.gender === "male" ? "남아" : "-"} · ${monthsOf(k.birthDate)}개월`)
+            .join(", ")}
         </div>
       </div>
     ),
@@ -132,7 +136,7 @@ export function RoomsTable({ items }: { items: RoomRow[] }) {
   const head = open && (
     <div className="flex items-start justify-between gap-2">
       <div className="min-w-0">
-        <div className="truncate font-semibold">{open.childName}의 방</div>
+        <div className="truncate font-semibold">{namesOf(open)}의 방</div>
         <div className="truncate text-xs text-muted-foreground">
           {open.owner?.name ?? "-"} · 가구 {open.placements}개 · {formatDateTime(open.updatedAt)}
         </div>
@@ -181,7 +185,7 @@ export function RoomsTable({ items }: { items: RoomRow[] }) {
       ) : (
         <Sheet open={!!open} onOpenChange={(v) => !v && setOpen(null)}>
           <SheetContent side="bottom" className="flex h-[92dvh] flex-col gap-3 rounded-t-2xl p-0 pt-4">
-            <SheetTitle className="sr-only">{open?.childName}의 방</SheetTitle>
+            <SheetTitle className="sr-only">{open && namesOf(open)}의 방</SheetTitle>
             <div className="px-4 pr-12">{head}</div>
             <div className="mx-auto w-full max-w-[420px] flex-1 overflow-hidden bg-muted">{screen}</div>
           </SheetContent>

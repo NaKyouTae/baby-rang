@@ -447,16 +447,17 @@ export default function HomeClient() {
     () => twinGroups.find((g) => g.some((c) => c.id === child.id)) ?? [child],
     [twinGroups, child],
   );
-  // 다둥이는 방에 다 같이 나온다. 개월수는 아이마다 따로 잰다(이른둥이 교정 등으로 달라질 수 있다).
+  // 방은 가족에 하나다. 아이를 골라도 방은 그대로고, 가족의 아이가 모두 나온다.
+  // 개월수는 아이마다 따로 잰다(이른둥이 교정 등으로 달라질 수 있다).
   const roomKids = useMemo(
     () =>
-      currentGroup.map((c) => ({
+      kidList.map((c) => ({
         id: c.id,
         name: c.name,
         gender: c.gender,
         months: calcChildAge(c.birthDate).months,
       })),
-    [currentGroup],
+    [kidList],
   );
   const handleSelectKids = (key: string) => {
     if (isDemo) {
@@ -803,6 +804,7 @@ export default function HomeClient() {
           const kind = data.kind;
           setReaction({
             key: Date.now(),
+            kidId: childId,
             id: action,
             variant: kind === 'POO' || kind === 'BOTH' ? kind : 'PEE',
           });
@@ -856,6 +858,7 @@ export default function HomeClient() {
       const kind = record.data?.kind;
       setReaction({
         key: Date.now(),
+        kidId: change.childId,
         id: action,
         variant: kind === 'POO' || kind === 'BOTH' ? kind : 'PEE',
       });
