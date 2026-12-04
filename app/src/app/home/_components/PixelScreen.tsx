@@ -243,7 +243,16 @@ export default function PixelScreen(props: Props) {
     drop: (a: Actor) => void;
   } | null>(null);
   /** 누르고 있는 아기와 들어 올렸는지. 누른 자리에서 손가락이 많이 움직이면 들기를 취소한다. */
-  const holdRef = useRef<{ actor: Actor; x: number; y: number; picked: boolean; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  // x·y 는 누른 자리(방 픽셀), cx·cy 는 같은 자리(CSS) — 들기 전에 끌면 그 자리부터 화면을 옮긴다
+  const holdRef = useRef<{
+    actor: Actor;
+    x: number;
+    y: number;
+    cx: number;
+    cy: number;
+    picked: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
   const reactRef = useRef<(r: RoomReaction) => void>(() => {});
   const attractRef = useRef<(itemId: string) => void>(() => {});
 
@@ -1117,11 +1126,12 @@ export default function PixelScreen(props: Props) {
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const L = layoutRef.current;
     if (!L || !viewRef.current) return;
-    // 새 터치의 첫 손가락이면 전에 떼는 신호를 못 받고 남은 손가락을 지운다 — 남아 있으면 한 손가락이 집기로 잘못 잡힌다
-    if (e.isPrimary) {
-      pointersRef.current.clear();
-      pinchRef.current = null;
-    }
+    // 떼는 신호를 못 받고 남은 손가락을 지운다 — 남아 있으면 한 손가락으로 쓸어도 집기(확대·축소)로 잡히고 화면이 안 옮겨진다.
+    // 닿아 있는 손가락은 모두 캔버스가 잡고 있으니(setPointerCapture), 캔버스가 놓친 손가락은 이미 뗀 것이다.
+    const canvas = e.currentTarget;
+    for (const id of pointersRef.current.keys()) if (!canvas.hasPointerCapture(id)) pointersRef.current.delete(id);
+    if (e.isPrimary) pointersRef.current.clear();
+    if (pointersRef.current.size < 2) pinchRef.current = null;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointersRef.current.size === 2) {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1163,7 +1173,15 @@ export default function PixelScreen(props: Props) {
     const baby = babyRef.current?.at(nx, ny);
     if (baby) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      const hold = { actor: baby, x: nx, y: ny, picked: false, timer: null as ReturnType<typeof setTimeout> | null };
+      const hold = {
+        actor: baby,
+        x: nx,
+        y: ny,
+        cx: e.clientX,
+        cy: e.clientY,
+        picked: false,
+        timer: null as ReturnType<typeof setTimeout> | null,
+      };
       hold.timer = setTimeout(() => {
         hold.timer = null;
         hold.picked = true;
@@ -1215,8 +1233,13 @@ export default function PixelScreen(props: Props) {
     if (hold && layoutRef.current) {
       const { nx, ny } = toNative(e);
       if (hold.picked) babyRef.current?.move(hold.actor, nx, ny);
-      // 들기 전에 손가락이 움직이면 들기를 그만둔다(쓰다듬지도 않는다)
-      else if (Math.hypot(nx - hold.x, ny - hold.y) > 6) endHold(false);
+      // 들기 전에 손가락이 움직이면 들기를 그만두고(쓰다듬지도 않는다) 화면 옮기기로 넘어간다.
+      // 확대하면 아기가 화면을 크게 차지해서, 이게 없으면 아기 위에서 끈 손가락으로는 방이 안 움직인다.
+      else if (Math.hypot(e.clientX - hold.cx, e.clientY - hold.cy) > 6) {
+        endHold(false);
+        const v = viewRef.current;
+        if (v) panRef.current = { x: hold.cx, y: hold.cy, vx: v.x, vy: v.y, moved: false, tap: null };
+      }
       return;
     }
     const L = layoutRef.current;
@@ -1268,6 +1291,12 @@ export default function PixelScreen(props: Props) {
     dragIdRef.current = null;
   };
 
+  /** 캔버스가 손가락을 놓쳤다(떼는 신호 없이 끝난 터치) — 기록에서 지워 다음 터치가 집기로 잡히지 않게 */
+  const handleLostCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!pointersRef.current.delete(e.pointerId)) return;
+    if (pinchRef.current && pointersRef.current.size === 0) pinchRef.current = null;
+  };
+
   const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (releasePointer(e, false)) return;
     if (endHold(false)) return;
@@ -1295,6 +1324,7 @@ export default function PixelScreen(props: Props) {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
+            onLostPointerCapture={handleLostCapture}
             aria-label={`${kids.map((k) => k.name).join(', ')}의 방`}
             className="absolute inset-0 w-full h-full"
             // 이게 없으면 브라우저가 보간해서 픽셀 아트가 뭉개진다. 집기·끌기는 방이 직접 받는다(페이지가 확대·스크롤되지 않게).
