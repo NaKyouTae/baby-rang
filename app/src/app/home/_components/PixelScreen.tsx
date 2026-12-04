@@ -454,6 +454,7 @@ export default function PixelScreen(props: Props) {
         let y1 = (p.tileY + hOf(p)) * TILE;
         const box = { x0, x1, y0, y1 };
         let lie: Spot['lie'];
+        let foot: Spot['foot'];
         // 도트 가구는 차지하는 바닥 칸(어드민에서 정한 footW·footD)의 둘레 사각형을 쓴다 — 그림 테두리는 투명 여백까지 넓다
         if (isPixelSprite(p)) {
           const f = frameOf(p);
@@ -463,6 +464,7 @@ export default function PixelScreen(props: Props) {
           x1 = fx + f.toRight;
           y0 = fy - (f.toLeft + f.toRight) / 2;
           y1 = fy;
+          foot = { x: fx, y: fy, left: f.toLeft, right: f.toRight };
           if (aff.includes('bed')) {
             // 아기는 발자국 마름모 가운데 위, 매트리스 높이에 긴 변을 따라 사선으로 눕는다.
             // 매트리스 높이는 침대 뒤 꼭짓점 높이(난간 끝)의 절반쯤 — 몸이 앞 난간 뒤로 쏙 들어가 보인다.
@@ -505,6 +507,7 @@ export default function PixelScreen(props: Props) {
           // 옆으로 돌려 놓은 가구 — 침대는 세로로 눕고, 붙잡기·의자는 앞면 쪽에서 옆모습으로 쓴다
           side: isSide(p),
           lie,
+          foot,
         };
         if (spot.x1 - spot.x0 >= 8) spots.push(spot);
       }

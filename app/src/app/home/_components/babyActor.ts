@@ -24,6 +24,7 @@ import {
   behaviorWeights,
   buildFrames,
   buildRecordFrames,
+  isQuarter,
   seatDrop,
   walkerSprite,
   type Affordance,
@@ -87,6 +88,11 @@ export type Spot = {
    * 없으면(어드민 모델링의 정면 침대) 예전처럼 가로로 눕는다.
    */
   lie?: { x: number; y: number; dir: 1 | -1 };
+  /**
+   * 쿼터뷰 도트 가구의 발자국 — 앞 꼭짓점(x, y)과 거기서 왼쪽·오른쪽 꼭짓점까지 가로 거리.
+   * 앞면 두 개(왼쪽 아래·오른쪽 아래를 보는 사선 면)가 이 꼭짓점에서 만난다. 붙잡기는 이 면 앞에 서서 사선으로 마주 본다.
+   */
+  foot?: { x: number; y: number; left: number; right: number };
 };
 /** 움직이는 장난감. 위치는 바닥에 닿는 점(아래 가운데)이다. */
 export type Prop = {
@@ -149,12 +155,19 @@ function framesFor(months: number, gender: Gender, id: BehaviorId, facing: Facin
   return list;
 }
 
-/** 이동 방향으로 바라보는 방향을 정한다. 왼쪽은 옆모습을 반전한다. */
+/**
+ * 이동 방향으로 바라보는 방향을 정한다. 왼쪽은 옆·사선 모습을 반전한다.
+ * 쿼터뷰 바닥은 사선(가로 2 : 세로 1)으로 놓여 있어 대부분 사선 모습이 된다 — 거의 가로로 갈 때만 옆,
+ * 거의 세로로 갈 때만 앞·뒤. 사선은 옆모습이 있는 행동이면 그릴 수 있다(canFace).
+ */
 function faceToward(dx: number, dy: number, allowed: Facing[]): { facing: Facing; flip: boolean } {
-  if (Math.abs(dx) > Math.abs(dy) || !allowed.includes(dy > 0 ? 'down' : 'up')) {
-    return { facing: 'side', flip: dx < 0 };
-  }
-  return { facing: dy > 0 ? 'down' : 'up', flip: false };
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  const vertical: Facing = dy > 0 ? 'down' : 'up';
+  if (ay > ax * 2.5 && allowed.includes(vertical)) return { facing: vertical, flip: false };
+  if (ay > ax * 0.2 && allowed.includes('side')) return { facing: dy > 0 ? 'downSide' : 'upSide', flip: dx < 0 };
+  if (allowed.includes('side') || !allowed.includes(vertical)) return { facing: 'side', flip: dx < 0 };
+  return { facing: vertical, flip: false };
 }
 
 const clamp = (v: number, a: number, b: number) => Math.min(Math.max(v, a), Math.max(a, b));
@@ -218,6 +231,8 @@ export interface Actor {
   cheerAt?: number;
   /** 사용자가 들어 올려 옮기는 중 — 스스로 움직이지 않고 손가락을 따라간다 */
   held?: boolean;
+  /** 붙잡은 가구 앞면 — −1 왼쪽 앞면(오른쪽 위를 보고 선다), 1 오른쪽 앞면(왼쪽 위를 본다) */
+  holdDir?: 1 | -1;
 }
 
 /** 행동·그림은 0~24개월까지 있다. 그보다 큰 아이는 24개월로 보여 준다(행동이 하나도 없으면 아기를 만들 수 없다). */
@@ -399,6 +414,25 @@ function sideHoldPoint(spot: Spot, bounds: Bounds) {
   return { x: clamp(x, bounds.x0, bounds.x1), y: clamp(spot.y1 - rnd(0, depth), bounds.y0, bounds.y1) };
 }
 
+/**
+ * 쿼터뷰 가구 앞면 앞에 붙잡고 설 자리(발 위치). dir −1 왼쪽 앞면, 1 오른쪽 앞면.
+ * 앞 꼭짓점에서 면을 따라 25~75% 올라간 곳에서 면 바깥(아래)으로 3px. 사선 잡기 그림은 발이 이 자리에서
+ * 면 바깥으로 6px 비켜 서고 손이 면 위로 올라간다(babySprite holding).
+ */
+function faceHoldPoint(spot: Spot, dir: 1 | -1, bounds: Bounds) {
+  const f = spot.foot!;
+  const t = rnd(0.25, 0.75) * (dir < 0 ? f.left : f.right);
+  return { x: clamp(f.x + dir * t, bounds.x0, bounds.x1), y: clamp(f.y - t / 2 + 3, bounds.y0, bounds.y1) };
+}
+
+/** 붙잡을 앞면 — 아기에게 가까운 쪽. 한쪽 면이 너무 짧으면(벽에 붙은 쪽 등) 다른 쪽. */
+function holdFace(a: Actor, spot: Spot): 1 | -1 {
+  const f = spot.foot!;
+  if (f.left < 8) return 1;
+  if (f.right < 8) return -1;
+  return a.x < f.x ? -1 : 1;
+}
+
 function seatSpot(spot: Spot) {
   const b = spot.box ?? spot;
   return { x: b.x0 + (b.x1 - b.x0) * SEAT.x, y: b.y0 + (b.y1 - b.y0) * SEAT.y };
@@ -515,7 +549,11 @@ function begin(a: Actor, id: BehaviorId, now: number) {
     a.rideStart = now;
     rideSlide(a, a.spot, now);
   } else if (b.needs === 'hold') {
-    if (a.spot?.side) {
+    if (a.spot?.foot) {
+      // 쿼터뷰 가구 — 사선 앞면을 비스듬히 마주 본다(¾ 뒷모습). 오른쪽 앞면이면 왼쪽 위를 보도록 뒤집는다.
+      a.facing = 'upSide';
+      a.flip = a.holdDir === 1;
+    } else if (a.spot?.side) {
       // 가구가 아기 옆에 있다 — 앞면이 오른쪽이면 아기는 그 오른쪽에 서서 왼쪽(가구)을 본다
       a.facing = 'side';
       a.flip = !a.spot.flip;
@@ -566,7 +604,11 @@ function choose(a: Actor, now: number, world: World) {
   if (b.needs === 'hold') {
     const spot = preferNovel(itemsFor(a, world, 'hold') as Spot[], world, a.prefer);
     a.spot = spot;
-    if (spot.side) {
+    if (spot.foot) {
+      a.holdDir = holdFace(a, spot);
+      const at = faceHoldPoint(spot, a.holdDir, bounds);
+      if (travel(a, id, at.x, at.y)) return;
+    } else if (spot.side) {
       // 옆으로 놓은 가구는 앞면(오른쪽, 반전이면 왼쪽) 옆에 붙어 선다
       const at = sideHoldPoint(spot, bounds);
       if (travel(a, id, at.x, at.y)) return;
@@ -633,10 +675,12 @@ function choose(a: Actor, now: number, world: World) {
 
 /* ------------------------------------------------------------------ 진행 */
 
-/** 보행기는 아기 앞에 붙는다 — 앞모습이면 화면 아래, 뒷모습이면 위, 옆모습이면 진행 방향 */
+/** 보행기는 아기 앞에 붙는다 — 앞모습이면 화면 아래, 뒷모습이면 위, 옆·사선 모습이면 진행 방향 */
 function walkerOffset(a: Actor) {
   if (a.facing === 'down') return { x: 0, y: 6 };
   if (a.facing === 'up') return { x: 0, y: -7 };
+  if (a.facing === 'downSide') return { x: a.flip ? -10 : 10, y: 5 };
+  if (a.facing === 'upSide') return { x: a.flip ? -10 : 10, y: -5 };
   return { x: a.flip ? -11 : 11, y: 0 };
 }
 
@@ -773,7 +817,13 @@ export function updateActor(a: Actor, now: number, dt: number, world: World) {
       }
     }
   } else if (!a.traveling && b.roams && now >= a.restUntil && now < a.until) {
-    if (a.act === 'cruise' && a.spot?.side) {
+    if (a.act === 'cruise' && a.spot?.foot) {
+      // 쿼터뷰 가구는 붙잡은 앞면을 따라 사선으로 게걸음한다
+      const at = faceHoldPoint(a.spot, a.holdDir ?? -1, bounds);
+      moveTo(a, at.x, at.y, ['side']);
+      a.facing = 'upSide';
+      a.flip = a.holdDir === 1;
+    } else if (a.act === 'cruise' && a.spot?.side) {
       // 옆으로 놓은 가구는 앞면을 따라 위아래로 게걸음한다
       const at = sideHoldPoint(a.spot, bounds);
       moveTo(a, a.x, at.y, ['side']);
@@ -829,7 +879,8 @@ export function updateActor(a: Actor, now: number, dt: number, world: World) {
       const o = walkerOffset(a);
       a.prop.x = a.x + o.x;
       a.prop.y = a.y + o.y;
-      a.prop.facing = a.facing;
+      // 보행기 그림은 앞·뒤·옆뿐이다 — 사선으로 밀 때는 옆모습 보행기를 쓴다
+      a.prop.facing = isQuarter(a.facing) ? 'side' : a.facing;
       a.prop.flip = a.flip;
     }
   }

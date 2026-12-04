@@ -14,12 +14,20 @@
  */
 
 export type Gender = 'female' | 'male';
-export type Facing = 'down' | 'up' | 'side';
+/**
+ * 바라보는 방향. down 앞모습 · up 뒷모습 · side 옆모습(오른쪽, 왼쪽은 뒤집는다)
+ * downSide ¾ 앞모습 · upSide ¾ 뒷모습 — 쿼터뷰 방의 사선. 오른쪽 아래·오른쪽 위를 보고, 왼쪽은 뒤집는다.
+ * 사선은 옆모습 자세를 쿼터뷰로 투영해 그린다(quarterTf) — 옆모습이 있는 행동은 모두 사선으로도 그릴 수 있다.
+ */
+export type Facing = 'down' | 'up' | 'side' | 'downSide' | 'upSide';
+export type Quarter = 'downSide' | 'upSide';
+export const isQuarter = (f: Facing): f is Quarter => f === 'downSide' || f === 'upSide';
 /**
  * r 은 논리 픽셀 한 칸을 몇 칸으로 쪼개 그리는지(해상도 배율). 좌표·크기는 늘 논리 픽셀로 다루고
  * 칠할 때만 r 배 촘촘한 격자에 찍는다. 아기는 RES 로 그린다(지금은 1 — 방과 같은 굵은 픽셀).
+ * tf 를 주면 캡슐 끝점·타원 가운데·픽셀 자리를 옮겨 찍는다(모양은 그대로) — 사선 방향 투영에 쓴다.
  */
-export type Buf = { data: Uint8ClampedArray; w: number; h: number; r?: number };
+export type Buf = { data: Uint8ClampedArray; w: number; h: number; r?: number; tf?: (p: P) => P };
 
 export const W = 48;
 export const H = 44;
@@ -152,6 +160,11 @@ export const BEHAVIORS: Behavior[] = [
  * 줄기 시작하면 끝 개월에 8% 까지 내려간다. 끝이 24 인 행동은 줄지 않는다.
  * 똑같은 확률로 고르면 9개월 아기가 5번에 1번 혼자 걷게 되는데, 실제로는 5% 안팎이다.
  */
+/** 그 행동을 이 방향으로 그릴 수 있는가. 사선은 옆모습이 있으면 된다(옆모습 자세를 투영한다). */
+export function canFace(b: Behavior, f: Facing) {
+  return b.facings.includes(f) || (isQuarter(f) && b.facings.includes('side'));
+}
+
 export function behaviorWeights(months: number): { id: BehaviorId; w: number }[] {
   const raw = BEHAVIORS.map((b) => {
     const [a, p0, p1, z] = b.curve;
@@ -214,6 +227,7 @@ function rgb(hex: string): [number, number, number] {
 
 /** 논리 픽셀 하나 — 촘촘한 격자에서는 r×r 칸을 칠한다. */
 function px(buf: Buf, x: number, y: number, hex: string, alpha = 255) {
+  if (buf.tf) [x, y] = buf.tf([x, y]);
   const r = buf.r ?? 1;
   // 소수 배율(1.6)이면 칸마다 1~2픽셀 — 칸 경계를 반올림해 이웃 칸과 겹치거나 틈이 나지 않게 한다
   for (let yy = Math.round(y * r); yy < Math.round((y + 1) * r); yy++) {
@@ -253,6 +267,7 @@ function rect(buf: Buf, x: number, y: number, w: number, h: number, hex: string)
 
 function ell(buf: Buf, cx: number, cy: number, rx: number, ry: number, hex: string, alpha = 255) {
   if (rx <= 0 || ry <= 0) return;
+  if (buf.tf) [cx, cy] = buf.tf([cx, cy]);
   const s = buf.r ?? 1;
   for (let y = Math.floor((cy - ry) * s); y <= Math.ceil((cy + ry) * s); y++) {
     for (let x = Math.floor((cx - rx) * s); x <= Math.ceil((cx + rx) * s); x++) {
@@ -272,6 +287,10 @@ function ellO(buf: Buf, cx: number, cy: number, rx: number, ry: number, fill: st
 /** a 에서 b 로 굵기가 ra→rb 로 변하는 캡슐. 허벅지처럼 위가 통통한 팔다리를 만든다. */
 function taper(buf: Buf, a: P, b: P, ra: number, rb: number, hex: string) {
   if (ra <= 0 && rb <= 0) return;
+  if (buf.tf) {
+    a = buf.tf(a);
+    b = buf.tf(b);
+  }
   const r = Math.max(ra, rb);
   const vx = b[0] - a[0];
   const vy = b[1] - a[1];
@@ -359,6 +378,35 @@ const LIMB = SKIN;
 const LIMB_FAR = SKIN_FAR;
 const suit = (p: Pal): Tone => ({ light: p.suit, dark: p.suitDark, line: p.suitLine });
 
+// ───────────────────────── 사선 ─────────────────────────
+
+/**
+ * 사선 방향 투영. 옆모습 자세는 앞(오른쪽)으로 뻗은 만큼 화면에서도 오른쪽으로만 가는데,
+ * 쿼터뷰에서 앞은 오른쪽 아래(¾ 앞모습)나 오른쪽 위(¾ 뒷모습)다 — 가로로 나간 만큼 바닥 기울기(2:1)대로 내리거나 올린다.
+ * 발밑 가운데(CX)는 그대로라 방에 세우는 기준점이 바뀌지 않는다. 발이 CX 에서 비켜 선 자세(가구 잡기)는 pivot 을 발에 둔다.
+ */
+/** 사선 그림 캔버스를 아래로 늘리는 높이(논리 픽셀) */
+const QUARTER_PAD = 6;
+
+function quarterTf(q: Quarter, pivot = CX): (p: P) => P {
+  const slope = q === 'downSide' ? 0.5 : -0.5;
+  return ([x, y]) => [x, y + (x - pivot) * slope];
+}
+
+/**
+ * 사선일 때 가까운·먼 팔다리를 몸 옆으로 벌린다. 옆모습은 두 팔다리가 거의 포개져 있지만
+ * 사선으로 돌면 몸통 폭만큼 어깨·엉덩이가 갈라진다 — 가까운 쪽은 화면 아래(이쪽), 먼 쪽은 위(저쪽).
+ * ¾ 앞모습은 먼 쪽이 오른쪽 위, ¾ 뒷모습은 왼쪽 위다. 옆모습에서 이미 벌려 둔 만큼(먼 쪽 0.8, −0.6)은 뺀 값이다.
+ * 투영(quarterTf) 전 좌표라 세로가 커 보이지만 투영하면 바닥 기울기만큼 줄어든다.
+ */
+function quarterShift(k: Ctx, far: boolean, part: 'arm' | 'leg'): P {
+  if (!k.quarter) return [0, 0];
+  const front = k.quarter === 'downSide' ? 1 : -1;
+  const w = part === 'arm' ? 1.9 : 1.6;
+  return far ? [front * w - 0.8, -w + (part === 'arm' ? -0.2 : 0.6)] : [-front * w, w - (part === 'arm' ? 1.0 : 0)];
+}
+const shiftAll = (pts: P[], d: P): P[] => (d[0] || d[1] ? pts.map((p) => add(p, d[0], d[1])) : pts);
+
 // ───────────────────────── 체형 ─────────────────────────
 
 type M = ReturnType<typeof metrics>;
@@ -409,6 +457,8 @@ type Ctx = {
   headTurn?: 'front' | 'back' | 'left' | 'right';
   /** 눈물 한 방울(앞모습만) */
   tear?: boolean;
+  /** 사선 방향 — 옆모습 자세를 이 방향으로 투영해 그린다. 머리·몸통 무늬도 사선 것을 쓴다. */
+  quarter?: Quarter;
 };
 
 /** 여러 마디를 한 덩어리로 그린다. 외곽선→그늘→빛 순서로 마디 전체를 칠해야 관절에 금이 안 간다. */
@@ -433,6 +483,7 @@ function blob(buf: Buf, c: P, rx: number, ry: number, tone: Tone) {
 
 /** hand — open 은 손가락을 부채꼴로 편 손, fist 는 꼭 쥔 주먹(잼잼). 주지 않으면 보통 손. */
 function arm(k: Ctx, sh: P, el: P, wr: P, far = false, hand?: 'open' | 'fist' | 'point', fingerDeg?: number) {
+  [sh, el, wr] = shiftAll([sh, el, wr], quarterShift(k, far, 'arm'));
   limb(k.buf, [sh, el, wr], [k.m.rUa, k.m.rUa - 0.1, k.m.rWr], far ? LIMB_FAR : LIMB);
   const d = dir(el, wr);
   const tone = far ? SKIN_FAR : SKIN;
@@ -464,6 +515,9 @@ function arm(k: Ctx, sh: P, el: P, wr: P, far = false, hand?: 'open' | 'fist' | 
  * 앞모습은 발끝이 이쪽으로 나와 아래로 내려오고, 뒷모습은 발뒤꿈치와 발바닥 밑면이 보인다.
  */
 function leg(k: Ctx, hip: P, knee: P, ankle: P, toe: P | null, far = false, facing: Facing = 'side') {
+  const d = quarterShift(k, far, 'leg');
+  [hip, knee, ankle] = shiftAll([hip, knee, ankle], d);
+  if (toe) toe = add(toe, d[0], d[1]);
   limb(k.buf, [hip, knee, ankle], [k.m.rTh, k.m.rKn, k.m.rAn], far ? LIMB_FAR : LIMB);
   // 맨발
   const foot = far ? SKIN_FAR : SKIN;
@@ -487,6 +541,10 @@ function sole(k: Ctx, at: P) {
 function torso(k: Ctx, hip: P, chest: P, facing: Facing, slim = 1) {
   const { buf, m, pal } = k;
   limb(buf, [hip, chest], [m.bodyR * slim, m.chestR * slim], suit(pal));
+  if (facing === 'side' && k.quarter) {
+    quarterTorso(k, hip, chest, slim);
+    return;
+  }
   if (facing === 'side') {
     // 옆모습은 기저귀 엉덩이가 등 쪽(왼쪽 위)으로 볼록하다
     const a = dir(hip, chest);
@@ -511,6 +569,33 @@ function torso(k: Ctx, hip: P, chest: P, facing: Facing, slim = 1) {
   ell(buf, belly[0], belly[1], m.bodyR * 0.55, m.bodyR * 0.62, pal.belly);
   px(buf, chest[0], chest[1] + 0.6, pal.suitLine);
   ell(buf, chest[0], chest[1] - m.chestR * 0.45, m.chestR * 0.7, 1.0, C.white);
+}
+
+/**
+ * 사선 몸통 무늬. 몸 가운데 선이 옆으로 비켜 보인다 — ¾ 앞모습은 배 패치·앞깃이 앞쪽(오른쪽)으로,
+ * ¾ 뒷모습은 엉덩이 골·뒷목 깃이 등 가운데(왼쪽)로 간다. 기저귀 엉덩이는 옆모습처럼 등 쪽으로 볼록하다.
+ */
+function quarterTorso(k: Ctx, hip: P, chest: P, slim: number) {
+  const { buf, m, pal } = k;
+  const a = dir(hip, chest);
+  const n: P = a[1] - a[0] < 0 ? [a[1], -a[0]] : [-a[1], a[0]];
+  if (k.quarter === 'downSide') {
+    const r = m.bodyR * slim * 0.6;
+    blob(buf, add(hip, n[0] * 1.5 - a[0] * 0.8, n[1] * 1.5 - a[1] * 0.8), r, r * 0.9, suit(pal));
+    const belly = add(mix(hip, chest, 0.42), m.bodyR * 0.3 * slim, 0);
+    ell(buf, belly[0], belly[1], m.bodyR * 0.42, m.bodyR * 0.6, pal.belly);
+    px(buf, chest[0] + 1, chest[1] + 0.6, pal.suitLine);
+    ell(buf, chest[0] + m.chestR * 0.3, chest[1] - m.chestR * 0.45, m.chestR * 0.55, 1.0, C.white);
+    return;
+  }
+  // ¾ 뒷모습 — 엉덩이 두 쪽 중 가까운(오른쪽 아래) 쪽이 크게 보인다
+  const bx = hip[0] - 0.9;
+  ell(buf, bx - 1.4, hip[1] + 1.3, 1.8, 1.7, pal.suitDark);
+  ell(buf, bx - 1.7, hip[1] + 0.9, 1.3, 1.2, pal.suit);
+  ell(buf, bx + 1.9, hip[1] + 1.6, 2.4, 1.9, pal.suitDark);
+  ell(buf, bx + 1.5, hip[1] + 1.1, 1.8, 1.3, pal.suit);
+  for (let d = 0; d < 3; d++) px(buf, bx, hip[1] + 0.6 + d, pal.suitLine);
+  ell(buf, chest[0] - 0.8, chest[1] - m.chestR * 0.5, m.chestR * 0.55, 0.8, pal.suitDark);
 }
 
 function neck(k: Ctx, chest: P, head: P) {
@@ -585,6 +670,39 @@ const SD_HEADS: Record<Facing, string[]> = {
     '..kKKhhhhhhKKk..',
     '...kkSSSSSSkk...',
   ],
+  // ¾ 앞모습(오른쪽 아래를 본다) — 뒤통수 머리가 왼쪽에 두껍고, 얼굴은 오른쪽으로 비켜 두 눈이 다 보인다
+  downSide: [
+    '....KKKKKKK.....',
+    '..KKHHLLLHHKK...',
+    '.KHHLLHHHHHHhK..',
+    '.KHLHHHHHHHHHhK.',
+    'KHHHHHHHHHHHHhhK',
+    'KHHHHHhHHHhHHhhK',
+    'KhHHhShhSHhSShhK',
+    'KhHkSSSSSSSSSSsk',
+    'KhksSSESSSSESSsk',
+    'KhksSSESSSSESSk.',
+    '.KkSPSSSyyyySPk.',
+    '..kSSSSyYwYYysk.',
+    '...kkSSyYYYYyk..',
+    '........yyyy....',
+  ],
+  // ¾ 뒷모습(오른쪽 위를 본다) — 거의 뒤통수, 오른쪽으로 볼과 귀가 조금 보인다
+  upSide: [
+    '.....KKKKKK.....',
+    '...KKHHLLHHKK...',
+    '..KHHLLHHHHHhK..',
+    '.KHHLHHHHHHHhhK.',
+    '.KHHHHHHHHHHhhK.',
+    '.KHHHHhHHHHhhhK.',
+    '.KHHhHHHHhHHhKK.',
+    '.KhHHHhHHHHhKSk.',
+    '.KhHhHHHhHHhKSSk',
+    '.KKhhHHhHHhhKSSk',
+    '..kKhhhhhhhKSSk.',
+    '...kKKhhhhKsSk..',
+    '....kkSSSSSkk...',
+  ],
 };
 const SD_COLOR: Record<string, string> = {
   K: '#3A1E17', h: '#5E3424', H: '#8A5634', L: '#B98250',
@@ -595,7 +713,7 @@ const SD_COLOR: Record<string, string> = {
   T: '#7FC8F0',
 };
 /** 머리 그림에서 얼굴 가운데(엔진이 주는 머리 중심에 맞출 점) */
-const SD_HEAD_C: Record<Facing, P> = { down: [7.5, 7], side: [8.5, 7], up: [7.5, 7] };
+const SD_HEAD_C: Record<Facing, P> = { down: [7.5, 7], side: [8.5, 7], up: [7.5, 7], downSide: [8, 7], upSide: [7.5, 7] };
 
 /**
  * 여아 머리띠 [x, y, 글자] — 머리 그림 위에 덮어 찍는다. 모든 개월에 단다.
@@ -605,12 +723,16 @@ const HEADBAND: Record<Facing, [number, number, string][]> = {
   down: [[5, 2, 'O'], [6, 2, 'O'], [7, 2, 'O'], [8, 2, 'O'], [9, 2, 'O'], [10, 2, 'o'], [3, 3, 'O'], [4, 3, 'O'], [11, 3, 'o'], [12, 3, 'o'], [2, 4, 'O'], [13, 4, 'o'], [1, 5, 'O'], [14, 5, 'o']],
   side: [[8, 0, 'O'], [9, 0, 'O'], [8, 1, 'O'], [8, 2, 'O'], [7, 3, 'O'], [7, 4, 'O'], [6, 5, 'o'], [6, 6, 'o']],
   up: [[5, 2, 'O'], [6, 2, 'O'], [7, 2, 'O'], [8, 2, 'O'], [9, 2, 'O'], [10, 2, 'o'], [3, 3, 'O'], [4, 3, 'O'], [11, 3, 'o'], [12, 3, 'o'], [2, 4, 'O'], [13, 4, 'o'], [1, 5, 'O'], [14, 5, 'o']],
+  // 사선 — 정수리를 비스듬히 가로질러 앞쪽(오른쪽) 귀 위로 내려온다
+  downSide: [[4, 1, 'O'], [5, 1, 'O'], [6, 1, 'O'], [7, 1, 'O'], [8, 1, 'O'], [9, 1, 'o'], [3, 2, 'O'], [10, 2, 'o'], [11, 2, 'o'], [2, 3, 'O'], [12, 3, 'o'], [13, 4, 'o']],
+  upSide: [[5, 2, 'O'], [6, 2, 'O'], [7, 2, 'O'], [8, 2, 'O'], [9, 2, 'O'], [10, 2, 'o'], [3, 3, 'O'], [4, 3, 'O'], [11, 3, 'o'], [12, 3, 'o'], [2, 4, 'O'], [13, 4, 'o'], [1, 5, 'O']],
 };
 
 function head(k: Ctx, c: P, body: Facing) {
   // 도리도리는 머리 그림만 다른 방향 것으로 바꾼다. 왼쪽 옆얼굴은 오른쪽 것을 뒤집는다.
+  // 사선 몸(옆모습 자세를 투영한 것)은 사선 머리를 쓴다.
   const t = k.headTurn;
-  const facing: Facing = !t ? body : t === 'front' ? 'down' : t === 'back' ? 'up' : 'side';
+  const facing: Facing = !t ? (body === 'side' && k.quarter ? k.quarter : body) : t === 'front' ? 'down' : t === 'back' ? 'up' : 'side';
   const flip = t === 'left';
   const map = SD_HEADS[facing].map((row) => row.split(''));
   if (k.gender === 'female') for (const [x, y, ch] of HEADBAND[facing]) map[y][x] = ch;
@@ -627,11 +749,17 @@ function head(k: Ctx, c: P, body: Facing) {
   }
   if (facing === 'down') faceDown(k, map);
   if (facing === 'side') faceSide(k, map);
+  if (facing === 'downSide') faceQuarter(k, map);
+  // 머리 그림은 손으로 찍은 도트라 투영하지 않고 자리만 옮긴다
+  const tf = k.buf.tf;
+  if (tf) c = tf(c);
+  k.buf.tf = undefined;
   const last = map[0].length - 1;
   const cx = SD_HEAD_C[facing][0];
   const left = Math.round(c[0] - (flip ? last - cx : cx));
   const top = Math.round(c[1] - SD_HEAD_C[facing][1]);
   stampHead(k.buf, map, left, top, flip);
+  k.buf.tf = tf;
 }
 
 /** 머리 그림 글자 → 바깥 테두리 색 글자. 바깥 윤곽(K·k)을 다시 그을 때 재질에 맞는 색을 쓴다. */
@@ -723,6 +851,28 @@ function faceSide(k: Ctx, map: string[][]) {
   }
   map[12][11] = 'k';
   map[12][12] = 'k';
+}
+
+/** ¾ 앞모습 표정 — 웃는 눈, 졸린 눈, 쪽쪽이 뺀 입. 눈은 x 6·11 의 8~9줄, 입은 x 9~10 의 11줄이다. */
+function faceQuarter(k: Ctx, map: string[][]) {
+  if (k.face === 'happy') {
+    for (const ex of [6, 11]) {
+      map[9][ex] = 'S';
+      map[9][ex - 1] = 'E';
+      map[9][ex + 1] = 'E';
+      map[8][ex] = 'S';
+    }
+  }
+  if (k.face === 'sleepy') for (const ex of [6, 11]) map[8][ex] = 'S';
+  if (!k.mouth) return;
+  for (const y of [10, 11, 12]) for (let x = 0; x < 16; x++) if ('yYw'.includes(map[y][x])) map[y][x] = y === 12 ? 'k' : 'S';
+  map[13] = map[13].map(() => '.');
+  const dots: [number, number, string][] =
+    k.mouth === 'open' ? [[9, 10, 'k'], [10, 10, 'k'], [9, 11, 'E'], [10, 11, 'E']]
+      : k.mouth === 'smile' ? [[8, 10, 'k'], [9, 11, 'k'], [10, 11, 'k'], [11, 10, 'k']]
+        : k.mouth === 'tongue' || k.mouth === 'merong' ? [[9, 10, 'k'], [10, 10, 'k'], [9, 11, 'O'], [10, 11, 'O'], [10, 12, 'o']]
+          : [[9, 11, 'k'], [10, 11, 'k']];
+  for (const [x, y, ch] of dots) map[y][x] = ch;
 }
 
 /** 앞모습 표정 — 웃는 눈, 쪽쪽이 뺀 입, 눈물. 눈은 x 4·10 의 8~9줄, 입은 x 7~8 의 11줄이다. */
@@ -1409,6 +1559,8 @@ function holding(k: Ctx, ph: number, facing: Facing, cruising: boolean) {
   if (facing === 'side') {
     const boxX = CX + 3;
     const top = G - 12;
+    // 발(CX − 6)이 바닥에 붙은 채 가구 쪽(앞)으로만 기울게 한다
+    if (k.quarter) k.buf.tf = quarterTf(k.quarter, CX - 6);
     if (!k.noProps) cabinet(k.buf, boxX, boxX + 13, top, G + 1);
     // 잡고 걷기 옆모습은 깊이 방향으로 옮기는 걸음이라, 발을 번갈아 들어 디딘다
     const legs = [0, 1].map((i) => {
@@ -1717,15 +1869,19 @@ export function buildFrames(
   opts: { cabX?: [number, number]; noProps?: boolean; noSnore?: boolean } = {},
 ): Buf[] {
   const b = BEHAVIORS.find((x) => x.id === id)!;
-  const f = b.facings.includes(facing) ? facing : b.facings[0];
+  // 사선은 옆모습 자세를 투영해 그린다 — 행동 함수에는 옆모습으로 넘기고 Ctx·버퍼에 사선을 단다
+  const q = isQuarter(facing) && !b.facings.includes(facing) && b.facings.includes('side') ? facing : undefined;
+  const f = q ? 'side' : b.facings.includes(facing) ? facing : b.facings[0];
   const m = metrics(months);
   const pal = PAL[gender];
 
   return Array.from({ length: b.frames }, (_, i) => {
-    const buf = makeBuf(W, H, RES);
+    // 사선은 발밑보다 아래로 그림이 더 내려온다(뒤로 뻗은 발·무릎이 이쪽으로 온다) — 캔버스만 아래로 늘린다. 기준점 G 는 그대로다.
+    const buf = makeBuf(W, q ? H + QUARTER_PAD : H, RES);
+    if (q) buf.tf = quarterTf(q);
     const ph = (i / b.frames) * Math.PI * 2;
     const idle = !b.roams && !['jump', 'plop', 'ballKick', 'ballChase', 'sleep'].includes(id);
-    const k: Ctx = { buf, m, pal, gender, months, blink: idle && i === b.frames - 3, cabX: opts.cabX, noProps: opts.noProps, noSnore: opts.noSnore };
+    const k: Ctx = { buf, m, pal, gender, months, blink: idle && i === b.frames - 3, cabX: opts.cabX, noProps: opts.noProps, noSnore: opts.noSnore, quarter: q };
 
     switch (id) {
       case 'lying': lying(k, ph); break;

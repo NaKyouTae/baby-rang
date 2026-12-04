@@ -156,10 +156,16 @@ export function startTrip(actor: Actor, to: Point, now: number, world: World, ro
   };
 }
 
-/** 이동 방향으로 바라보는 방향. 왼쪽은 옆모습을 반전한다. */
+/**
+ * 이동 방향으로 바라보는 방향. 왼쪽은 옆·사선 모습을 반전한다.
+ * 쿼터뷰 바닥을 사선으로 걸으면 사선 모습 — 거의 가로일 때만 옆, 거의 세로일 때만 앞·뒤(아기 faceToward 와 같은 기준).
+ */
 function faceToward(dx: number, dy: number): { facing: Facing; flip: boolean } {
-  if (Math.abs(dx) >= Math.abs(dy) * 0.8) return { facing: 'side', flip: dx < 0 };
-  return { facing: dy > 0 ? 'down' : 'up', flip: false };
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  if (ay > ax * 2.5) return { facing: dy > 0 ? 'down' : 'up', flip: false };
+  if (ay > ax * 0.2) return { facing: dy > 0 ? 'downSide' : 'upSide', flip: dx < 0 };
+  return { facing: 'side', flip: dx < 0 };
 }
 
 /** target 까지 침대를 돌아 한 프레임 걷는다. 다 왔으면 true. */
