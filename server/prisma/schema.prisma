@@ -396,7 +396,6 @@ model Child {
   growthRecords   GrowthRecord[]
   recentRecordAmounts RecentRecordAmount[]
   physicalGrowths PhysicalGrowth[]
-  room            Room?
 
   @@index([groupId])
   @@map("children")
@@ -528,6 +527,7 @@ model Group {
   roomItemOwnerships RoomItemOwnership[]
   coinLedgers        CoinLedger[]
   adRewards          AdReward[]
+  room               Room?
 
   @@index([ownerId])
   @@map("groups")
@@ -705,10 +705,11 @@ model RoomItem {
   @@map("room_items")
 }
 
-/// 아이 한 명의 방. Child 와 1:1.
+/// 가족(그룹)의 방. Group 과 1:1.
+/// 아이가 여럿이어도 보호자는 한 사람이라 방은 하나다 — 그 가족의 아이가 모두 이 방에 나온다.
 model Room {
   id              String   @id @default(uuid())
-  childId         String   @unique
+  groupId         String   @unique
   /// 벽지·바닥재는 자리가 고정돼 있어 '놓는' 게 아니라 '바꾸는' 것이다.
   /// 방은 하나뿐이고 그 안의 벽지·바닥만 교체된다.
   /// 창문은 벽 아무 데나 걸 수 있어 배치(RoomPlacement)로 다룬다.
@@ -719,7 +720,7 @@ model Room {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  child      Child           @relation(fields: [childId], references: [id], onDelete: Cascade)
+  group      Group           @relation(fields: [groupId], references: [id], onDelete: Cascade)
   wallpaper  RoomItem?       @relation("roomWallpaper", fields: [wallpaperItemId], references: [id])
   flooring   RoomItem?       @relation("roomFlooring", fields: [flooringItemId], references: [id])
   placements RoomPlacement[]

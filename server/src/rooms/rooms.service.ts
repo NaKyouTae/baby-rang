@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -46,15 +47,28 @@ export class RoomsService {
     @Optional() private realtime?: RealtimeService,
   ) {}
 
-  async find(userId: string, childId: string) {
+  /**
+   * 방은 가족(그룹)마다 하나다. 앱은 고른 아이로 부르므로 그 아이의 그룹 방을 찾는다.
+   * 접근 권한 검사도 같이 한다.
+   */
+  async groupOf(userId: string, childId: string) {
     await this.children.assertAccess(userId, childId);
-    return this.roomOf(childId);
+    const child = await this.prisma.child.findUnique({
+      where: { id: childId },
+      select: { groupId: true },
+    });
+    if (!child) throw new NotFoundException('아이를 찾을 수 없습니다.');
+    return child.groupId;
+  }
+
+  async find(userId: string, childId: string) {
+    return this.roomOf(await this.groupOf(userId, childId));
   }
 
   /** GET 응답과 같은 모양. 저장 알림('room' 이벤트)에도 그대로 실어 보낸다. */
-  async roomOf(childId: string) {
+  async roomOf(groupId: string) {
     const room = await this.prisma.room.findUnique({
-      where: { childId },
+      where: { groupId },
       include: {
         // 놓은 순서 = 겹침 순서. 앱이 저장할 때 배열 위치를 zOffset 에 담는다.
         placements: {
@@ -95,7 +109,7 @@ export class RoomsService {
     },
     originSocketId?: string,
   ) {
-    await this.children.assertAccess(userId, childId);
+    const groupId = await this.groupOf(userId, childId);
 
     const slotIds = [input.wallpaperItemId, input.flooringItemId].filter(
       (id): id is string => !!id,
@@ -166,7 +180,7 @@ export class RoomsService {
     }
 
     const existing = await this.prisma.room.findUnique({
-      where: { childId },
+      where: { groupId },
       include: { placements: { select: { itemId: true } } },
     });
     if (existing && existing.version !== input.version) {
@@ -175,7 +189,7 @@ export class RoomsService {
       );
     }
 
-    await this.assertOwnsPaidItems(childId, input, byId, existing);
+    await this.assertOwnsPaidItems(groupId, input, byId, existing);
 
     const result = await this.prisma.$transaction(async (tx) => {
       const room = existing
@@ -189,7 +203,7 @@ export class RoomsService {
           })
         : await tx.room.create({
             data: {
-              childId,
+              groupId,
               wallpaperItemId: input.wallpaperItemId ?? null,
               flooringItemId: input.flooringItemId ?? null,
               version: 1,
@@ -214,26 +228,32 @@ export class RoomsService {
       }
       return { ok: true, version: room.version };
     });
-    this.notifyChange(childId, originSocketId);
+    this.notifyChange(groupId, originSocketId);
     return result;
   }
 
   /**
-   * 같은 아이를 보는 다른 기기들에 저장된 방을 보낸다. 받는 기기는 API 를 다시 부르지 않고 그대로 그린다.
+   * 같은 가족의 아이를 보는 다른 기기들에 저장된 방을 보낸다. 받는 기기는 API 를 다시 부르지 않고 그대로 그린다.
+   * 기기마다 고른 아이가 달라도 방은 하나라, 가족의 아이마다 그 아이 id 를 실어 보낸다(앱은 childId 로 받을 곳을 찾는다).
    * 응답을 늦추지 않게 기다리지 않고, 실패해도 저장 결과에는 영향이 없다.
    */
-  private notifyChange(childId: string, originSocketId?: string) {
+  private notifyChange(groupId: string, originSocketId?: string) {
     const realtime = this.realtime;
     if (!realtime) return;
-    void this.roomOf(childId)
-      .then((room) =>
-        realtime.emitToChild(
-          childId,
-          'room',
-          { childId, ...room },
-          originSocketId,
-        ),
-      )
+    void Promise.all([
+      this.roomOf(groupId),
+      this.prisma.child.findMany({ where: { groupId }, select: { id: true } }),
+    ])
+      .then(([room, kids]) => {
+        for (const { id } of kids) {
+          realtime.emitToChild(
+            id,
+            'room',
+            { childId: id, ...room },
+            originSocketId,
+          );
+        }
+      })
       .catch((err) =>
         this.logger.warn(`notifyChange failed: ${(err as Error).message}`),
       );
@@ -248,7 +268,7 @@ export class RoomsService {
    * 다른 가구를 옮긴 저장까지 막으면 안 된다. 그래서 '원래 있던 개수'를 넘는 것만 새로 놓은 것으로 본다.
    */
   private async assertOwnsPaidItems(
-    childId: string,
+    groupId: string,
     input: {
       wallpaperItemId?: string | null;
       flooringItemId?: string | null;
@@ -288,15 +308,11 @@ export class RoomsService {
       );
     if (!added.length) return;
 
-    const child = await this.prisma.child.findUnique({
-      where: { id: childId },
-      select: { groupId: true },
-    });
     const owned = new Set(
       (
         await this.prisma.roomItemOwnership.findMany({
           where: {
-            groupId: child?.groupId ?? '',
+            groupId,
             itemId: { in: added.map((i) => i.id) },
           },
           select: { itemId: true },

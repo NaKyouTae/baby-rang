@@ -270,7 +270,7 @@ async function seed() {
     skipDuplicates: true,
   });
 
-  await seedRoom(group.id, child.id);
+  await seedRoom(group.id);
   await seedPaymentsAndCoins(user.id, group.id, child.id);
   const sharePartnerId = await seedSharing(user.id, group.id);
   const additionalAccounts = await seedOtherLocalAccounts(user.id, sharePartnerId);
@@ -450,7 +450,7 @@ function addCurrentSleep(
   });
 }
 
-async function seedRoom(groupId: string, childId: string) {
+async function seedRoom(groupId: string) {
   const definitions: Prisma.RoomItemCreateInput[] = [
     {
       spriteKey: 'local-sample-bed',
@@ -553,9 +553,9 @@ async function seedRoom(groupId: string, childId: string) {
     skipDuplicates: true,
   });
   const room = await prisma.room.upsert({
-    where: { childId },
+    where: { groupId },
     create: {
-      childId,
+      groupId,
       wallpaperItemId: wallpaper.id,
       flooringItemId: flooring.id,
       version: 1,
