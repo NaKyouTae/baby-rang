@@ -11,10 +11,14 @@ model User {
   // 소셜(카카오/네이버)에서 받는 회원 정보. 자체 입력 경로는 없다 —
   // 동의항목으로만 채워지므로, 값이 비었다는 건 아직 동의를 받지 못했다는 뜻이다.
   name                   String? // 실명. 필수 동의항목이라 가입 완료된 회원은 항상 존재.
-  phone                  String? // 01012345678 형태로 정규화. 필수 동의항목.
+  // 01012345678 형태로 정규화한 뒤 AES 로 암호화해 둔다(enc:v1:...). 필수 동의항목.
+  // 서버 Prisma 확장이 쓸 때 암호화하고 읽을 때 풀어 준다(src/prisma/field-crypto.ts).
+  phone                  String?
+  // 전화번호 검색값(HMAC). 암호문은 매번 달라 번호로 회원을 찾을 때 이걸 쓴다.
+  phoneHash              String?
   gender                 String? // 'male' | 'female'. 선택 동의항목이라 null 가능. 내 정보에서 바꿀 수 있어 로그인 때는 비었을 때만 채운다.
   ageRange               String? // '20-29' 형태(10년 단위). 선택 동의항목이라 null 가능.
-  email                  String?
+  email                  String? // 전화번호처럼 암호화해 둔다.
   profileImage           String?
   parentRole             String? // 'mom' | 'dad' | 'grandmother' | 'grandfather' | 'caregiver' | 'other'
   onboardedAt            DateTime?
@@ -56,6 +60,7 @@ model User {
   ownedGroups            Group[]                 @relation("groupOwner")
   coinLedgers            CoinLedger[]
 
+  @@index([phoneHash])
   @@map("users")
 }
 

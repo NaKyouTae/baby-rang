@@ -11,6 +11,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminGuard } from '../admin/admin.guard';
+import { maskContacts } from '../admin/mask-contacts';
 import { RoomsService } from './rooms.service';
 
 /** 어드민이 사용자 방을 앱 화면 그대로 보는 데 쓰는 티켓의 종류와 수명 */
@@ -67,7 +68,7 @@ export class RoomViewController {
           // 방을 열 때 티켓을 받는 아이. 어느 아이로 열어도 같은 가족 방이다.
           childId: r.group.children[0].id,
           kids: r.group.children,
-          owner: r.group.owner,
+          owner: maskContacts(r.group.owner),
           memberCount: r.group._count.members,
           placements: r._count.placements,
           wallpaper: r.wallpaper?.name ?? null,

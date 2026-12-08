@@ -103,14 +103,14 @@ function roleLabel(role: string | null) {
   return ROLE_LABELS[role] ?? role;
 }
 
-// 소셜에서 받은 값의 표기. 저장 형식은 서버에서 한 가지로 통일해 둔다
-// (server/src/auth/social-profile.ts). 가운데 자리는 가려서 보여준다(010-****-5678).
+// 목록은 서버가 가린 값(010-****-5678)을 그대로 보여준다.
+// 상세는 전체 번호를 받아 010-1234-5678 로 보여준다. 저장 형식은 서버에서 숫자만으로 통일해 둔다.
 function fmtPhone(phone: string | null | undefined) {
   if (!phone) return "-";
   const d = phone.replace(/\D/g, "");
-  if (d.length === 11) return `${d.slice(0, 3)}-****-${d.slice(7)}`;
-  if (d.length === 10) return `${d.slice(0, 3)}-***-${d.slice(6)}`;
-  return phone.replace(/\d(?=\d{4})/g, "*");
+  if (d.length === 11) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+  return phone;
 }
 
 function genderLabel(gender: string | null | undefined) {
@@ -193,7 +193,7 @@ const columns: ColumnDef<UserRow>[] = [
   },
   {
     id: "phone",
-    accessorFn: (u) => fmtPhone(u.phone),
+    accessorFn: (u) => u.phone ?? "-",
     header: "전화번호",
     enableSorting: false,
     meta: { label: "전화번호", className: "text-muted-foreground tabular-nums" },

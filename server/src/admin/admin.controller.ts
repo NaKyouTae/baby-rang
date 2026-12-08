@@ -22,6 +22,7 @@ import { StorageService } from '../storage/storage.service';
 import { CrawlerVisitsService } from '../crawler-visits/crawler-visits.service';
 import { AppSettingsService } from '../app-settings/app-settings.service';
 import { AdminGuard } from './admin.guard';
+import { maskContacts } from './mask-contacts';
 import { startOfKstDay } from '../coins/coin-rewards';
 import {
   DIMENSIONS,
@@ -452,7 +453,13 @@ export class AdminController {
       ];
     });
 
-    return { items: withActivity, total: all.length, page: p, limit: l };
+    // 목록은 연락처를 가린다. 전체 값은 상세(users/:id)에서만 본다.
+    return {
+      items: maskContacts(withActivity),
+      total: all.length,
+      page: p,
+      limit: l,
+    };
   }
 
   @Get('users/:id')
@@ -615,7 +622,7 @@ export class AdminController {
       }),
       this.prisma.payment.count({ where }),
     ]);
-    return { items, total, page: p, limit: l };
+    return { items: maskContacts(items), total, page: p, limit: l };
   }
 
   @Post('payments/:orderId/refund')
@@ -692,7 +699,7 @@ export class AdminController {
         },
       };
     });
-    return { items, total, page: p, limit: l };
+    return { items: maskContacts(items), total, page: p, limit: l };
   }
 
   // ===== Banners =====
