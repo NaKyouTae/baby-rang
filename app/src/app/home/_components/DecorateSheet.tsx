@@ -156,7 +156,7 @@ export default function DecorateSheet({
                     key={c.id}
                     type="button"
                     onClick={() => onChangeCategory(c.id)}
-                    className="flex-1 min-w-[50px] h-[32px] px-[16px] rounded-[4px] border border-[#121212] text-[14px] leading-[1.4] whitespace-nowrap"
+                    className="flex-auto min-w-[50px] h-[32px] px-[16px] rounded-[4px] border border-[#121212] text-[14px] leading-[1.4] whitespace-nowrap"
                     style={
                       on
                         ? { background: 'rgba(255,210,0,0.1)', color: '#121212' }

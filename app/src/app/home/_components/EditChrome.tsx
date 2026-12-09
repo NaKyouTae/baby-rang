@@ -99,9 +99,9 @@ export default function EditChrome({
         </button>
       )}
 
-      {/* 저장과 분류 탭 — 아이템이 없는 분류도 전부 띄운다. */}
+      {/* 저장과 분류 탭 — 아이템이 없는 분류도 전부 띄운다. 폭은 가장 긴 이름(벽지/바닥)에 맞춘다. */}
       <div
-        className="absolute right-[20px] w-[66px] flex flex-col gap-[10px] items-end pointer-events-auto"
+        className="absolute right-[20px] w-max min-w-[66px] flex flex-col gap-[10px] items-end pointer-events-auto"
         style={{ top: 'calc(var(--safe-area-top) + 80px)' }}
       >
         <button
@@ -132,7 +132,7 @@ export default function EditChrome({
               type="button"
               onClick={() => onPickTab(c.id)}
               aria-pressed={on}
-              className={`${BOX} w-full h-[40px] px-[16px] flex flex-col items-center justify-center text-[#121212] text-[16px] leading-[1.4] text-center active:translate-y-px`}
+              className={`${BOX} w-full h-[40px] px-[10px] flex flex-col items-center justify-center text-[#121212] text-[16px] leading-[1.4] text-center whitespace-nowrap active:translate-y-px`}
             >
               {c.label}
             </button>
