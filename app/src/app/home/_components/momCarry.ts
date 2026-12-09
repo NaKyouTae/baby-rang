@@ -1,7 +1,7 @@
 /**
  * 엄마가 업어 옮기기 — 아직 기지 못하는 아기를 엄마가 포대기로 업어 다른 자리로 옮겨 준다.
  *
- * 방 옆에서 걸어 들어와 아기 옆에 등을 대고 쪼그려 앉아 업고, 일어나 옮길 자리까지 걸어간 뒤
+ * 바닥 앞쪽 가장자리(벽이 없는 쪽)에서 나타나 걸어 들어와 아기 옆에 등을 대고 쪼그려 앉아 업고, 일어나 옮길 자리까지 걸어간 뒤
  * 다시 쪼그려 내려놓고 걸어 나간다. 내려놓은 뒤의 행동은 dropActor 가 정한다.
  *   enter 걸어 들어온다 → turn 등을 돌린다 → kneel 쪼그린다 → load 아기를 업는다 → rise 일어난다
  *   → carry 옮긴다 → turn2 → kneel2 → unload 내려놓는다 → rise2 → leave 걸어 나간다
@@ -37,6 +37,8 @@ export type MomTrip = {
   drop: Point;
   to: Point;
   exit: Point;
+  /** 들어온 자리 — 여기서 멀어지는 동안 서서히 나타난다 */
+  start: Point;
   /** 아기를 집어 올린 자리 */
   from: Point;
   /** 업을 때·내릴 때 아기가 엄마 쪽(-1 왼쪽, 1 오른쪽)에 있다 */
@@ -50,8 +52,10 @@ const KNEEL_MS = 250;
 const LOAD_MS = 250;
 /** 엄마 발에서 아기 발까지 옆으로 떨어진 거리 */
 const BESIDE = 9;
-/** 방 밖으로 나가 숨는 거리 */
+/** 방 밖으로 나가 숨는 거리 — 바닥 마름모를 모를 때만 쓴다 */
 const OFF = 16;
+/** 바닥 가장자리에서 나타나고 사라지는 동안 걷는 거리 */
+const FADE = 14;
 
 const ease = (u: number) => (u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2);
 const clamp = (v: number, a: number, b: number) => Math.min(Math.max(v, a), Math.max(a, b));
@@ -81,12 +85,16 @@ function route(from: Point, to: Point, world: World): Point[] {
   const box = obstacles(world).find((b) => crosses(from, to, b));
   if (!box) return [to];
   const e = 1;
+  // 바닥 마름모는 볼록해서 꺾는 점이 바닥 안이면 그 사이 직선도 바닥 안이다. 벽 쪽 모서리는 바닥으로 당긴다.
   const corners = [
     { x: box.x0 - e, y: box.y0 - e },
     { x: box.x1 + e, y: box.y0 - e },
     { x: box.x1 + e, y: box.y1 + e },
     { x: box.x0 - e, y: box.y1 + e },
-  ];
+  ]
+    .map((c) => onFloor(world.bounds, c.x, c.y))
+    // 지금 선 자리와 겹친 모서리는 뺀다 — 길이 0 인 길을 계속 다시 골라 제자리에 멈춘다
+    .filter((c) => Math.hypot(c.x - from.x, c.y - from.y) > 0.5);
   const len = (pts: Point[]) => pts.reduce((s, p, i) => s + Math.hypot(p.x - (i ? pts[i - 1] : from).x, p.y - (i ? pts[i - 1] : from).y), 0);
   const ok = (pts: Point[]) => pts.every((p, i) => !crosses(i ? pts[i - 1] : from, p, box));
   let best: Point[] | null = null;
@@ -125,7 +133,25 @@ function besideSpot(p: Point, world: World, prefer: 1 | -1): { at: Point; side: 
   // 양쪽 다 가구에 걸리면 그 가구 앞에 선다
   const hit = boxes.find((b) => inside(at, b));
   if (hit) at = { x: at.x, y: hit.y1 + 1 };
-  return { at, side: (-side) as 1 | -1 };
+  return { at: onFloor(bounds, at.x, at.y), side: (-side) as 1 | -1 };
+}
+
+/**
+ * 들어오고 나가는 자리 — 바닥 마름모의 앞쪽 가장자리(벽이 없는 쪽) 중 p 에 가까운 점.
+ * side -1 은 왼쪽 앞 가장자리, 1 은 오른쪽 앞 가장자리. 바닥 밖은 허공이라 가장자리에서 나타나고 사라진다.
+ * 바닥 마름모를 모르면 예전처럼 방 옆 바깥.
+ */
+function edgeSpot(p: Point, world: World, side: 1 | -1, roomW: number): Point {
+  const f = world.bounds.floor;
+  if (!f) return { x: side < 0 ? -OFF : roomW + OFF, y: p.y };
+  // 옆 꼭짓점(t=0)에서 앞 꼭짓점(t=1)까지. 꼭짓점 바로 옆은 피하고, 아래 탭바에 가리는 데까지는 내려가지 않는다.
+  const ax = f.cx + side * f.rx;
+  const dx = -side * f.rx;
+  const dy = f.ry;
+  let t = ((p.x - ax) * dx + (p.y - f.cy) * dy) / (dx * dx + dy * dy);
+  const maxT = Math.min(0.8, (world.bounds.y1 - f.cy) / f.ry);
+  t = clamp(t, 0.2, maxT);
+  return { x: ax + dx * t, y: f.cy + dy * t };
 }
 
 export function startTrip(actor: Actor, to: Point, now: number, world: World, roomW: number): MomTrip {
@@ -134,7 +160,7 @@ export function startTrip(actor: Actor, to: Point, now: number, world: World, ro
   const pick = besideSpot({ x: actor.x, y: actor.y }, world, enterSide);
   const drop = besideSpot(to, world, to.x < roomW / 2 ? -1 : 1);
   const exitSide: 1 | -1 = drop.at.x < roomW / 2 ? -1 : 1;
-  const start = { x: enterSide < 0 ? -OFF : roomW + OFF, y: pick.at.y };
+  const start = edgeSpot(pick.at, world, enterSide, roomW);
   return {
     actor,
     phase: 'enter',
@@ -150,7 +176,8 @@ export function startTrip(actor: Actor, to: Point, now: number, world: World, ro
     pick: pick.at,
     drop: drop.at,
     to,
-    exit: { x: exitSide < 0 ? -OFF : roomW + OFF, y: drop.at.y },
+    exit: edgeSpot(drop.at, world, exitSide, roomW),
+    start,
     from: { x: actor.x, y: actor.y },
     side: pick.side,
   };
@@ -308,12 +335,16 @@ export function updateTrip(m: MomTrip, now: number, dt: number, world: World) {
 /** 지금 그릴 엄마 자세 */
 export function tripPose(m: MomTrip) {
   const moving = m.phase === 'enter' || m.phase === 'carry' || m.phase === 'leave';
+  // 바닥 가장자리에서 나타나고 사라진다
+  const from = m.phase === 'enter' ? m.start : m.phase === 'leave' ? m.exit : null;
+  const alpha = from ? Math.min(1, Math.hypot(m.x - from.x, m.y - from.y) / FADE) : 1;
   return {
     facing: m.facing,
     flip: m.flip,
     step: moving ? Math.floor(m.walked / 4) % 4 : 1,
     squat: m.squat,
     loaded: m.loaded,
+    alpha,
     /** 아기를 그리지 않는다 — 엄마 그림에 업힌 아기가 들어 있다 */
     hideBaby: m.loaded,
   };

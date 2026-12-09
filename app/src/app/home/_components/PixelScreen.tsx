@@ -1160,7 +1160,12 @@ export default function PixelScreen(props: Props) {
         dynamics.push({
           depth: m.y,
           rect: { x0: left, y0: top, x1: left + MOM_W, y1: top + MOM_H },
-          draw: () => drawFlipped(ctx, img, left, top, img.width / RES, pose.flip, img.height / RES),
+          draw: () => {
+            // 바닥 가장자리에서 나타나고 사라질 때는 흐리게
+            ctx.globalAlpha = pose.alpha;
+            drawFlipped(ctx, img, left, top, img.width / RES, pose.flip, img.height / RES);
+            ctx.globalAlpha = 1;
+          },
         });
       }
 
