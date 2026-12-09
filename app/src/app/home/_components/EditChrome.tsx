@@ -67,7 +67,7 @@ export default function EditChrome({
         onClick={onOpenGems}
         disabled={saving}
         aria-label={`보석 ${coins}개, 보석함 열기`}
-        className={`${BOX} absolute left-[20px] h-[50px] px-[14px] flex gap-[4px] items-center pointer-events-auto active:translate-y-px disabled:opacity-60`}
+        className="absolute left-[20px] h-[50px] flex gap-[4px] items-center pointer-events-auto active:translate-y-px disabled:opacity-60"
         style={{ top: 'calc(var(--safe-area-top) + 20px)' }}
       >
         <GemIcon size={20} />
