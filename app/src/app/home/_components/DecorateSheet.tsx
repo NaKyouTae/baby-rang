@@ -4,9 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import BottomSheet from '@/components/BottomSheet';
 import { CATEGORY_TABS, type CategoryTabId } from './scene';
 import { GemIcon } from './icons';
-import MenuPicker from './MenuPicker';
 import { loadRoomItems, refreshRoomItems } from './roomItems';
-import type { ActionId } from './RoomChrome';
 import { LoadingBlock } from '@/components/Loading';
 import { isDotItem } from './placements';
 
@@ -51,9 +49,6 @@ const SHEET_HEIGHT = 'calc(470px + max(var(--safe-area-bottom), 20px))';
 /** 화면이 낮은 기기에서도 방 위쪽은 남긴다. */
 const SHEET_MAX_HEIGHT = 'calc(100dvh - var(--safe-area-top) - 120px)';
 
-/** 아이템을 고르는 탭만. '메뉴' 탭은 기록 버튼을 고르는 거라 분류가 비어 있다. */
-const ITEM_TABS = CATEGORY_TABS.filter((c) => c.categories.length > 0);
-
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -63,9 +58,6 @@ interface Props {
   /** 보유 중인 아이템 id. 무료 아이템은 여기 없어도 보유로 본다. */
   ownedItemIds: string[];
   coins: number;
-  /** 메뉴 탭에서 쓰는 기록 버튼 선택 — 켜고 끌 때마다 바로 반영된다(저장은 HomeClient 가 알아서) */
-  menu: ActionId[];
-  onChangeMenu: (next: ActionId[]) => void;
 }
 
 export default function DecorateSheet({
@@ -76,8 +68,6 @@ export default function DecorateSheet({
   onChangeCategory,
   ownedItemIds,
   coins,
-  menu,
-  onChangeMenu,
 }: Props) {
   const [items, setItems] = useState<RoomItem[] | null>(null);
 
@@ -99,8 +89,7 @@ export default function DecorateSheet({
   const owned = new Set(ownedItemIds);
   const isOwned = (item: RoomItem) => item.priceCoins <= 0 || owned.has(item.id);
 
-  const active = CATEGORY_TABS.find((t) => t.id === category) ?? ITEM_TABS[0];
-  const isMenuTab = active.categories.length === 0;
+  const active = CATEGORY_TABS.find((t) => t.id === category) ?? CATEGORY_TABS[0];
   // 탭 하나가 여러 시스템 분류를 묶는다 (벽지 = 벽지 + 바닥재).
   const wanted = new Set<string>(active.categories);
   // 무료 → 구매한 유료 → 미보유 유료 순. 같은 묶음 안에서는 받은 순서를 지킨다(안정 정렬).
@@ -186,9 +175,7 @@ export default function DecorateSheet({
             className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-[20px] pt-[16px] pb-[max(var(--safe-area-bottom),20px)]"
           >
             <div className="min-h-[152px]">
-              {isMenuTab ? (
-                <MenuPicker selected={menu} onChange={onChangeMenu} />
-              ) : items === null ? (
+              {items === null ? (
                 <LoadingBlock />
               ) : visible.length === 0 ? (
                 <p className="pt-[15px] text-center text-[14px] leading-[1.4] text-[#808991]">

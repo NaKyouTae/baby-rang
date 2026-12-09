@@ -148,9 +148,10 @@ interface Props {
   menu: ActionId[];
   onAction: (id: ActionId) => void;
   onDecorate: () => void;
-  onView: () => void;
+  /** 기록 버튼 구성을 고르는 시트를 연다 */
+  onOpenMenu: () => void;
   onOpenGems: () => void;
-  /** 보석과 MODE 사이에 잠깐 띄우는 안내. id 가 바뀌면 같은 문구라도 다시 띄운다. */
+  /** 보석과 MENU 사이에 잠깐 띄우는 안내. id 가 바뀌면 같은 문구라도 다시 띄운다. */
   toast?: { id: number; text: string } | null;
   /**
    * 하단 탭바를 그릴지. 탭바는 화면에 고정(fixed)으로 떠서 홈 위에 덮이는 화면
@@ -167,7 +168,7 @@ export default function RoomChrome({
   menu,
   onAction,
   onDecorate,
-  onView,
+  onOpenMenu,
   onOpenGems,
   toast = null,
   showTabBar = true,
@@ -221,7 +222,7 @@ export default function RoomChrome({
         </div>
       </div>
 
-      {/* 재화(왼쪽)와 보기 모드 전환(오른쪽). 누르는 자리를 넉넉히 두려고 위아래로 늘린다. */}
+      {/* 재화(왼쪽)와 기록 메뉴 고르기(오른쪽). 누르는 자리를 넉넉히 두려고 위아래로 늘린다. */}
       <div
         className="absolute left-[20px] right-[20px] flex items-center justify-between pointer-events-none"
         style={{ top: 'calc(var(--safe-area-top) + 126px)' }}
@@ -236,18 +237,21 @@ export default function RoomChrome({
           <GemIcon size={20} />
           <span className="text-[#121212] text-[12px] leading-[1.4] tabular-nums">{gems}</span>
         </button>
-        {/* 카드·버튼을 걷어내고 방만 보는 보기 모드로 */}
+        {/* 방 좌우에 놓을 기록 버튼을 고르는 시트를 연다 */}
         <button
           type="button"
-          onClick={onView}
-          aria-label="보기 모드로 전환"
+          onClick={onOpenMenu}
+          aria-label="기록 메뉴 고르기"
           className="min-h-[44px] flex gap-[4px] items-center pointer-events-auto"
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/mode.svg" alt="" width={20} height={20} className="block shrink-0" />
-          <span className="text-[#121212] text-[12px] leading-[1.4]">MODE</span>
+          <svg width={20} height={20} viewBox="0 0 20 20" fill="#121212" aria-hidden className="block shrink-0">
+            <rect x={3} y={4} width={14} height={2} />
+            <rect x={3} y={9} width={14} height={2} />
+            <rect x={3} y={14} width={14} height={2} />
+          </svg>
+          <span className="text-[#121212] text-[12px] leading-[1.4]">MENU</span>
         </button>
-        {/* 기록 저장 안내 — 보석과 MODE 사이 가운데, 아이콘과 같은 높이 */}
+        {/* 기록 저장 안내 — 보석과 MENU 사이 가운데, 아이콘과 같은 높이 */}
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <AnimatePresence>
             {toast && (
@@ -295,7 +299,7 @@ function ActionColumn({
       className="absolute w-[48px] flex flex-col justify-center gap-[20px] items-start pointer-events-none"
       style={{
         [side]: 20,
-        // MODE 행의 아래(118 + 44)부터 하단 탭바의 위까지를 중앙 정렬 영역으로 쓴다.
+        // MENU 행의 아래(118 + 44)부터 하단 탭바의 위까지를 중앙 정렬 영역으로 쓴다.
         top: 'calc(var(--safe-area-top) + 162px)',
         bottom: 'calc(var(--bottom-nav-space) + 70px)',
       }}

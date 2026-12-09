@@ -43,11 +43,9 @@ export function floorBottomOf(h: number, safeBottom: number) {
  * 화면의 탭과 DB 의 분류가 1:1 이 아니다. 벽지 탭 하나가 벽지와 바닥재를 같이 보여주고,
  * 소품 탭이 소품과 장난감을 같이 보여준다. 꾸미는 사람에게는 "벽에 바르는 것"과
  * "바닥에 까는 것"이 한 묶음이지만, 시스템은 둘을 따로 알아야 하기 때문이다.
- *
- * `menu` 는 아이템 카탈로그가 아니라 방 좌우에 놓을 기록 버튼을 고르는 탭이다.
+ * 방 좌우의 기록 버튼은 꾸미기가 아니라 홈의 MENU 버튼(MenuSheet)에서 고른다.
  */
 export const CATEGORY_TABS = [
-  { id: 'menu', label: '메뉴', categories: [] as string[] },
   { id: 'wallpaper', label: '벽지', categories: ['WALLPAPER', 'FLOORING'] },
   { id: 'window', label: '창문', categories: ['WINDOW'] },
   { id: 'bed', label: '침대', categories: ['BED'] },

@@ -44,7 +44,7 @@ import RoomChrome, {
 import EditChrome from './EditChrome';
 import { GemIcon } from './icons';
 import ConfirmModal from './ConfirmModal';
-import ViewChrome from './ViewChrome';
+import MenuSheet from './MenuSheet';
 import type { CategoryTabId } from './scene';
 import GemStore from './GemStore';
 import MyPage from './MyPage';
@@ -433,8 +433,8 @@ export default function HomeClient() {
   const myPageOpen = panels.my;
   const [gemsOpenedFromSettings, setGemsOpenedFromSettings] = useState(false);
   const [editing, setEditing] = useState(false);
-  // 보기 모드 — 카드·버튼·탭바를 걷어내고 방만 본다.
-  const [viewing, setViewing] = useState(false);
+  // 기록 버튼 구성을 고르는 시트(홈의 MENU 버튼)
+  const [menuOpen, setMenuOpen] = useState(false);
   const [placements, setPlacements] = useState<Placement[]>(loadSavedPlacements);
   // 방에 날씨 창문이 있으면 현재 위치의 날씨를 받아 창문 밖 하늘에 반영한다
   const windowSky = useWindowSky(placements.some((p) => p.dynamicSlot === 'WEATHER'));
@@ -577,7 +577,7 @@ export default function HomeClient() {
     };
   }, [isAuthLoaded, isAuthenticated]);
 
-  // 메뉴 탭에서 바꿀 때마다 계정에 저장한다. 연달아 고르는 동안은 모았다가 한 번에 보낸다.
+  // 메뉴 시트에서 바꿀 때마다 계정에 저장한다. 연달아 고르는 동안은 모았다가 한 번에 보낸다.
   const menuSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleChangeMenu = useCallback(
     (next: ActionId[]) => {
@@ -1344,9 +1344,7 @@ export default function HomeClient() {
         windowSky={windowSky}
       />
 
-      {viewing ? (
-        <ViewChrome onClose={() => setViewing(false)} />
-      ) : editing ? (
+      {editing ? (
         <EditChrome
           onClose={handleExitEdit}
           onSave={handleSaveEdit}
@@ -1376,7 +1374,7 @@ export default function HomeClient() {
           menu={menu ?? []}
           onAction={handleAction}
           onDecorate={handleDecorate}
-          onView={() => setViewing(true)}
+          onOpenMenu={() => setMenuOpen(true)}
           onOpenGems={openGems}
           toast={toast}
           showTabBar={!myPageOpen && !charging}
@@ -1393,6 +1391,11 @@ export default function HomeClient() {
         onChangeCategory={setSheetCategory}
         ownedItemIds={ownedItemIds}
         coins={coins}
+      />
+
+      <MenuSheet
+        open={menuOpen && !editing && !charging}
+        onClose={() => setMenuOpen(false)}
         menu={menu ?? []}
         onChangeMenu={handleChangeMenu}
       />
