@@ -4,7 +4,6 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { useSelectedChild } from '@/hooks/useChildren';
 import { formatChildAge } from '@/lib/childAge';
 import {
-  FEVER_C,
   kstYmd,
   periodWindow,
   summarizeClinic,
@@ -253,38 +252,6 @@ export default function ClinicSummaryScreen({ open, onBack }: Props) {
                     </>
                   ) : (
                     <Stat label="기저귀" value="기록 없음" muted />
-                  )}
-                </Card>
-
-                <Card title="체온 (기간 내 실제 기록)" loading={loading}>
-                  {s.temp ? (
-                    <>
-                      <Stat
-                        label="최고 체온"
-                        value={`${s.temp.max}℃ · ${shortTime(s.temp.maxAt)}`}
-                        accent={s.temp.max >= FEVER_C}
-                      />
-                      <Stat label={`발열(${FEVER_C}℃ 이상) 기록`} value={s.temp.feverDays ? `${s.temp.feverDays}일` : '없음'} />
-                      {s.temp.fevers.slice(0, 5).map((f) => (
-                        <Sub key={f.at} label={shortTime(f.at)} value={`${f.c}℃`} accent />
-                      ))}
-                    </>
-                  ) : (
-                    <Stat label="체온" value="기록 없음" muted />
-                  )}
-                </Card>
-
-                <Card title="복용약 (최근 순)" loading={loading}>
-                  {s.meds.length ? (
-                    s.meds.slice(0, 8).map((m) => (
-                      <Row key={m.at + m.name} time={shortTime(m.at)}>
-                        {m.name || '이름 없음'}
-                        {m.dose && <span className="text-[#808991]"> · {m.dose}</span>}
-                        {m.antipyretic && <span className="ml-[4px] text-[#FF4040] text-[12px]">해열제</span>}
-                      </Row>
-                    ))
-                  ) : (
-                    <Stat label="투약" value="기록 없음" muted />
                   )}
                 </Card>
 

@@ -5,7 +5,7 @@
 // - 3일·7일: 오늘을 포함한 달력 날짜(KST) 첫날 00:00 부터 지금까지.
 // - 하루 평균은 "조회 시작부터 지금까지 지난 시간(일)" 으로 나눈다. 오늘은 아직 끝나지 않아
 //   날짜 수(3·7)로 나누면 평균이 낮게 나온다.
-// - 체온·투약·병원은 평균이 아니라 기간 안의 실제 기록을 보여준다.
+// - 병원은 평균이 아니라 기간 안의 실제 기록을 보여준다.
 // - 항목에 기록이 하나도 없으면 0 이 아니라 null(기록 없음)이다.
 import type { GrowthRecord } from '@/app/growth-record/types';
 
@@ -14,12 +14,6 @@ export type ClinicPeriod = '24h' | 3 | 7;
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 const KST = 9 * HOUR;
-
-/** 이 이상이면 발열로 센다(℃). */
-export const FEVER_C = 38;
-
-/** 해열제로 볼 약 이름(보호자가 적은 이름이라 포함 여부만 본다). */
-const ANTIPYRETIC = /해열|타이레놀|아세트아미노펜|세토펜|챔프|부루펜|이부프로펜|맥시부펜|덱시부프로펜|브루펜/i;
 
 /** KST 달력일 YYYY-MM-DD */
 export function kstYmd(t: number) {
@@ -64,14 +58,6 @@ export interface ClinicSummary {
     ongoing: boolean;
   };
   diaper: null | { pee: number; poo: number };
-  temp: null | {
-    max: number;
-    maxAt: string;
-    /** 발열(FEVER_C 이상) 기록이 있는 KST 날짜 수 */
-    feverDays: number;
-    fevers: { at: string; c: number }[];
-  };
-  meds: { at: string; name: string; dose: string; antipyretic: boolean }[];
   hospital: { at: string; text: string }[];
 }
 
@@ -160,29 +146,6 @@ export function summarizeClinic(records: GrowthRecord[], period: ClinicPeriod, n
       }
     : null;
 
-  // 체온 — 평균이 아니라 최고값과 그 시각
-  const temps = of('TEMPERATURE')
-    .map((r) => ({ at: r.startAt, c: num(dataOf(r).tempC) }))
-    .filter((t) => t.c > 0);
-  const top = temps.reduce<{ at: string; c: number } | null>((m, t) => (!m || t.c > m.c ? t : m), null);
-  const fevers = temps.filter((t) => t.c >= FEVER_C).sort((a, b) => b.at.localeCompare(a.at));
-  const temp = top
-    ? {
-        max: top.c,
-        maxAt: top.at,
-        feverDays: new Set(fevers.map((f) => kstYmd(new Date(f.at).getTime()))).size,
-        fevers,
-      }
-    : null;
-
-  const meds = of('MEDICATION')
-    .map((r) => {
-      const d = dataOf(r);
-      const name = String(d.name ?? r.memo ?? '').trim();
-      return { at: r.startAt, name, dose: String(d.dose ?? '').trim(), antipyretic: ANTIPYRETIC.test(name) };
-    })
-    .sort((a, b) => b.at.localeCompare(a.at));
-
   const hospital = of('HOSPITAL')
     .map((r) => {
       const d = dataOf(r);
@@ -193,5 +156,5 @@ export function summarizeClinic(records: GrowthRecord[], period: ClinicPeriod, n
     })
     .sort((a, b) => b.at.localeCompare(a.at));
 
-  return { days, feed, sleep, diaper, temp, meds, hospital };
+  return { days, feed, sleep, diaper, hospital };
 }
