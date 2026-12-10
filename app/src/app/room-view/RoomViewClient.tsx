@@ -88,6 +88,7 @@ export default function RoomViewClient() {
         editing={false}
         onMovePlacement={noop}
         onFlipPlacement={noop}
+        onRemovePlacement={noop}
         onLongPressPlacement={noop}
         onPet={noop}
         windowSky={windowSky}

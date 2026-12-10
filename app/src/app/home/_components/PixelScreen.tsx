@@ -92,6 +92,8 @@ interface Props {
    * 가구를 탭하면 고르기만 한다 — 탭마다 뒤집히면 고르려고 누르다 방향이 바뀌어 버린다.
    */
   onFlipPlacement: (id: string) => void;
+  /** 뒤집기 버튼 오른쪽의 휴지통 버튼. 다시 놓을 수 있어 확인 없이 바로 치운다. */
+  onRemovePlacement: (id: string) => void;
   onLongPressPlacement: (placement: Placement) => void;
   /** 바깥에서 고르게 할 가구. 바뀔 때마다 그 가구를 누른 것처럼 선택한다. */
   focusId?: string | null;
@@ -247,6 +249,7 @@ export default function PixelScreen(props: Props) {
     editing,
     onMovePlacement,
     onFlipPlacement,
+    onRemovePlacement,
     onLongPressPlacement,
     focusId = null,
     onPet,
@@ -727,8 +730,6 @@ export default function PixelScreen(props: Props) {
     // 로컬에서 창밖 시간대를 확인하려고 주소에 ?hour=21 처럼 시각을 줄 수 있다(화면 연출만 바뀐다)
     const hourParam = Number(new URLSearchParams(location.search).get('hour'));
     const hourOverride = Number.isFinite(hourParam) && location.search.includes('hour=') ? hourParam : null;
-    /** 바닥에 놓인 가구인가 — 러그·창문·벽에 건 것은 그림자를 드리우지 않는다 */
-    const onFloor = (p: Placement) => p.category !== 'RUG' && !isWallItem(p);
     /** 기거나 걷는 행동 — 발밑에 먼지가 인다(빠를수록 자주) */
     const DUST_GAP: Record<string, number> = { crawl: 260, cruise: 300, toddle: 220, walk: 240, run: 140, pushWalker: 220 };
 
@@ -1005,12 +1006,14 @@ export default function PixelScreen(props: Props) {
       const hourNow = hourOverride ?? clock.getHours() + clock.getMinutes() / 60;
       const skyPhase = phaseAtHour(hourNow);
       const ordered = drawOrder(all);
+      // 꾸미는 동안에는 아기·엄마를 그리지 않는다 — 가구를 가려 고르고 옮기기 어렵다
+      const showActors = !editingRef.current;
       // 아이 몸이 차지하는 자리(그림 칸보다 좁게 — 머리부터 발까지). 앞쪽 가구가 이 자리를 덮으면 그 가구를 흐리게 한다.
       // 스타듀밸리처럼 캐릭터를 가리는 앞쪽 물체만 반투명해져, 가구 뒤로 간 아이가 사라지지 않는다.
-      const bodies = babies
+      const bodies = (showActors ? babies : [])
         .filter((b) => !b.inBed && !carries.get(b)?.loaded)
         .map((b) => ({ x0: b.x - 7, x1: b.x + 7, y0: b.y - 24, y1: b.y, depth: actorDepth(b), spot: b.spot?.id as string | undefined }));
-      for (const m of carries.values()) bodies.push({ x0: m.x - 8, x1: m.x + 8, y0: m.y - 50, y1: m.y, depth: m.y, spot: undefined });
+      if (showActors) for (const m of carries.values()) bodies.push({ x0: m.x - 8, x1: m.x + 8, y0: m.y - 50, y1: m.y, depth: m.y, spot: undefined });
 
       for (const p of ordered) {
         // 공·보행기는 지금 위치에 따로 그린다
@@ -1054,7 +1057,6 @@ export default function PixelScreen(props: Props) {
             ? getPixelWindowSprite(src, sky, Math.floor(now / 150))
             : getPixelSprite(src);
         const dragging = dragIdRef.current === p.id || selectedRef.current === p.id;
-        const shadow = onFloor(p);
         // 벽에 건 것은 오른쪽 벽이면 왼쪽 벽용 그림을 뒤집어 그린다
         const wall = isWallItem(p) ? wallOf(p, px0, room.cx) : null;
         // 바닥 가구는 발자국 앞 꼭짓점이 앞뒤 기준이다(그림 틀 아래에 투명 여백이 있다)
@@ -1076,7 +1078,6 @@ export default function PixelScreen(props: Props) {
           draw: () => {
             // 고르거나 옮기는 가구는 자리(바닥 발자국·벽에 건 자리)를 칠하고 그림을 띄운다
             const lift = dragging ? drawPickedBase(ctx, !!wall, px0, py0, frame, rect) : 0;
-            if (shadow && !dragging) drawFootShadow(ctx, px0 + frame.fx, py0 + frame.fy, frame.toLeft, frame.toRight);
             ctx.globalAlpha = alpha;
             if (img) {
               // 도트 그림은 그대로 찍는다. 오른쪽 벽에 건 것은 왼쪽 벽용 그림을 뒤집는다.
@@ -1094,7 +1095,7 @@ export default function PixelScreen(props: Props) {
       }
 
       // 아이 — 발 위치가 기준점이다
-      for (const b of babies) {
+      for (const b of showActors ? babies : []) {
         const trip = carries.get(b);
         // 엄마 등에 업힌 아이는 엄마 그림에 들어 있다
         if (trip?.loaded) continue;
@@ -1145,7 +1146,7 @@ export default function PixelScreen(props: Props) {
       }
 
       // 엄마 — 발 위치가 기준점이다. 업은 아이는 엄마 그림에 함께 그린다.
-      for (const m of carries.values()) {
+      for (const m of showActors ? carries.values() : []) {
         const pose = tripPose(m);
         const img = momImage({
           facing: pose.facing,
@@ -1209,7 +1210,7 @@ export default function PixelScreen(props: Props) {
       const dotSize = 1 / ART;
       for (let i = hearts.length - 1; i >= 0; i--) {
         const age = (now - hearts[i].at) / 1000;
-        if (age > 1.1) {
+        if (age > 1.1 || !showActors) {
           hearts.splice(i, 1);
           continue;
         }
@@ -1600,6 +1601,7 @@ export default function PixelScreen(props: Props) {
               // 상단 카드·상태바에 가리는 높이면 뒤집기 버튼을 가구 아래에 띄운다
               below={toCss(view, size, selectedRect!.y0, 'y') < size.safeTop + 120}
               onFlip={() => onFlipPlacement(selected.id)}
+              onRemove={() => onRemovePlacement(selected.id)}
             />
           )}
         </>
@@ -1852,7 +1854,6 @@ function drawStillFurniture(
     const picked = p.id === pickedId;
     const rect = { x0: px0, y0: py0, x1: px0 + frame.pw, y1: py0 + frame.dh };
     const lift = picked ? drawPickedBase(ctx, !!wall, px0, py0, frame, rect) : 0;
-    if (!picked && p.category !== 'RUG' && !wall) drawFootShadow(ctx, px0 + frame.fx, py0 + frame.fy, frame.toLeft, frame.toRight);
     const flip = wall ? (wall === 'R') !== p.flipX : p.flipX;
     const at = pixelOrigin(room, img, p, px0, py0, frame.fx, frame.fy, flip);
     drawFlipped(ctx, img, at.left, at.top - lift, img.width / ART, flip, img.height / ART);
@@ -2111,19 +2112,6 @@ function drawPickedBase(
   return PICK_LIFT;
 }
 
-function drawFootShadow(ctx: CanvasRenderingContext2D, fx: number, fy: number, toLeft: number, toRight: number) {
-  ctx.save();
-  ctx.fillStyle = 'rgba(70,45,30,0.16)';
-  ctx.beginPath();
-  ctx.moveTo(fx, fy + 1);
-  ctx.lineTo(fx - toLeft - 2, fy - toLeft / 2);
-  ctx.lineTo(fx + toRight - toLeft, fy - (toLeft + toRight) / 2 - 1);
-  ctx.lineTo(fx + toRight + 2, fy - toRight / 2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
 /** 격자에 안 맞는 배치를 가장 가까운 격자 자리에 붙인다. 저장값은 건드리지 않고 그릴 때만 쓴다. */
 function fitToRoom(p: Placement, offsetX: number): Placement {
   const { tileX, tileY } = snapPlacement(p, offsetX, p.tileX, p.tileY);
@@ -2179,7 +2167,7 @@ function opaqueNear(r: ReturnType<typeof drawnRect>, nx: number, ny: number, slo
 const BOX = 'bg-[#FDFDFE] border border-[#121212] rounded-[4px]';
 
 /**
- * 고른 가구의 선택 창 위쪽 가운데에 붙는 뒤집기(좌우 반전) 버튼.
+ * 고른 가구의 선택 창 위쪽 가운데에 붙는 버튼 줄 — 뒤집기(좌우 반전)와 그 오른쪽의 치우기.
  * left·right·top·bottom 은 방 무대 안의 CSS 좌표(가구 선택 창의 네 변).
  */
 function TransformControls({
@@ -2189,6 +2177,7 @@ function TransformControls({
   bottom,
   below,
   onFlip,
+  onRemove,
 }: {
   left: number;
   right: number;
@@ -2196,21 +2185,28 @@ function TransformControls({
   bottom: number;
   below: boolean;
   onFlip: () => void;
+  onRemove: () => void;
 }) {
+  const button = `${BOX} size-[36px] flex items-center justify-center text-[18px] leading-none text-[#121212] active:translate-y-px`;
   return (
-    <button
-      type="button"
-      onClick={onFlip}
-      aria-label="가구 좌우 뒤집기"
-      className={`${BOX} absolute z-10 size-[36px] flex items-center justify-center text-[18px] leading-none text-[#121212] active:translate-y-px`}
+    <div
+      className="absolute z-10 flex gap-[8px]"
       style={{
         left: (left + right) / 2,
         top: below ? bottom : top,
         transform: below ? 'translate(-50%, 8px)' : 'translate(-50%, calc(-100% - 8px))',
       }}
     >
-      <span aria-hidden>⇄</span>
-    </button>
+      <button type="button" onClick={onFlip} aria-label="가구 좌우 뒤집기" className={button}>
+        <span aria-hidden>⇄</span>
+      </button>
+      <button type="button" onClick={onRemove} aria-label="가구 치우기" className={button}>
+        {/* pixelarticons:trash — 성장 기록의 휴지통과 같은 그림 */}
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+          <path d="M18 22H6V20H18V22ZM9 6H15V4H17V6H22V8H20V20H18V8H6V20H4V8H2V6H7V4H9V6ZM15 4H9V2H15V4Z" />
+        </svg>
+      </button>
+    </div>
   );
 }
 

@@ -1337,6 +1337,7 @@ export default function HomeClient() {
         editing={editing}
         onMovePlacement={handleMovePlacement}
         onFlipPlacement={handleFlipPlacement}
+        onRemovePlacement={handleRemovePlacement}
         onLongPressPlacement={setRemoveTarget}
         focusId={focusPlacementId}
         onPet={handlePet}
