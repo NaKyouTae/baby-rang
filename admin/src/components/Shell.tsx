@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Baby,
   Bot,
@@ -18,6 +18,8 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   PersonStanding,
   RectangleHorizontal,
   Smile,
@@ -91,6 +93,21 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  // PC 사이드바 접기. 다음에 열어도 그대로 두게 브라우저에 기억한다.
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try {
+      setCollapsed(localStorage.getItem("admin-sidebar-collapsed") === "1");
+    } catch {}
+  }, []);
+  const toggleCollapsed = () => {
+    setCollapsed((v) => {
+      try {
+        localStorage.setItem("admin-sidebar-collapsed", v ? "0" : "1");
+      } catch {}
+      return !v;
+    });
+  };
 
   const logout = async () => {
     await fetch("/api/auth", { method: "DELETE" });
@@ -100,13 +117,18 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
 
-  const NavItems = ({ onNavigate }: { onNavigate?: () => void }) => (
-    <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
+  // mini: 접힌 PC 사이드바 — 아이콘만 보이고 이름은 마우스를 올리면 뜬다
+  const NavItems = ({ onNavigate, mini = false }: { onNavigate?: () => void; mini?: boolean }) => (
+    <nav className={cn("flex-1 overflow-y-auto py-4 space-y-6", mini ? "px-2" : "px-3")}>
       {NAV_SECTIONS.map((section) => (
         <div key={section.title}>
-          <p className="px-2 mb-1 text-xs font-medium text-sidebar-foreground/60">
-            {section.title}
-          </p>
+          {mini ? (
+            <div className="mx-2 mb-2 border-t border-sidebar-border" />
+          ) : (
+            <p className="px-2 mb-1 text-xs font-medium text-sidebar-foreground/60">
+              {section.title}
+            </p>
+          )}
           <div className="space-y-0.5">
             {section.items.map((n) => {
               const Icon = n.icon;
@@ -116,8 +138,11 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                   key={n.href}
                   href={n.href}
                   onClick={onNavigate}
+                  title={mini ? n.label : undefined}
+                  aria-label={mini ? n.label : undefined}
                   className={cn(
                     "flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors",
+                    mini && "justify-center",
                     active
                       ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
                       : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
@@ -129,7 +154,9 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
                       active ? "text-sidebar-primary" : "text-sidebar-foreground/70"
                     )}
                   />
-                  <span className={cn("truncate", n.unused && "text-sidebar-foreground/60")}>{n.label}</span>
+                  {!mini && (
+                    <span className={cn("truncate", n.unused && "text-sidebar-foreground/60")}>{n.label}</span>
+                  )}
                 </Link>
               );
             })}
@@ -142,21 +169,45 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   return (
     <div className="flex min-h-screen bg-background">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar">
-        <div className="flex h-14 items-center gap-2 px-4">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/header-logo.png" alt="베이비룸" width={28} height={28} className="rounded-md" />
-          <span className="text-sm font-semibold text-foreground">베이비룸 어드민</span>
-        </div>
-        <NavItems />
-        <div className="border-t border-sidebar-border p-3">
+      <aside
+        className={cn(
+          "hidden md:flex md:flex-col md:fixed md:inset-y-0 border-r border-sidebar-border bg-sidebar transition-[width] duration-200",
+          collapsed ? "md:w-14" : "md:w-60"
+        )}
+      >
+        <div className={cn("flex h-14 items-center gap-2", collapsed ? "justify-center px-2" : "px-4")}>
+          {!collapsed && (
+            <>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/header-logo.png" alt="베이비룸" width={28} height={28} className="rounded-md" />
+              <span className="flex-1 truncate text-sm font-semibold text-foreground">베이비룸 어드민</span>
+            </>
+          )}
           <Button
             variant="ghost"
-            className="w-full justify-start gap-3 text-muted-foreground hover:text-foreground"
+            size="icon"
+            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? "메뉴 펼치기" : "메뉴 접기"}
+            title={collapsed ? "메뉴 펼치기" : "메뉴 접기"}
+          >
+            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </Button>
+        </div>
+        <NavItems mini={collapsed} />
+        <div className={cn("border-t border-sidebar-border", collapsed ? "p-2" : "p-3")}>
+          <Button
+            variant="ghost"
+            className={cn(
+              "w-full gap-3 text-muted-foreground hover:text-foreground",
+              collapsed ? "justify-center px-0" : "justify-start"
+            )}
             onClick={logout}
+            aria-label="로그아웃"
+            title={collapsed ? "로그아웃" : undefined}
           >
             <LogOut className="h-4 w-4" />
-            로그아웃
+            {!collapsed && "로그아웃"}
           </Button>
         </div>
       </aside>
@@ -201,7 +252,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
       </Sheet>
 
       {/* Main content */}
-      <main className="flex-1 min-w-0 md:ml-60">
+      <main className={cn("flex-1 min-w-0 transition-[margin] duration-200", collapsed ? "md:ml-14" : "md:ml-60")}>
         <div className="pt-14 md:pt-0">
           <div className="mx-auto w-full max-w-7xl px-4 py-6 md:px-8 md:py-8">
             {children}

@@ -58,6 +58,10 @@ export type RoomItem = {
 /** 분류 필터의 '전체'. 실제 분류값과 겹치지 않는 값이어야 한다. */
 const ALL = "__ALL__";
 
+/** 탭에 기억해 두는 분류·스크롤 위치 */
+const FILTER_KEY = "room-items-filter";
+const SCROLL_KEY = "room-items-scroll";
+
 const CATEGORY: Record<string, string> = {
   BED: "침대",
   FURNITURE: "가구",
@@ -175,7 +179,13 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
   const affordances = form.affordances ?? [];
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [filter, setFilter] = useState<string>(ALL);
+  const [filter, setFilterState] = useState<string>(ALL);
+  const setFilter = (id: string) => {
+    setFilterState(id);
+    try {
+      sessionStorage.setItem(FILTER_KEY, id);
+    } catch {}
+  };
 
   // 스프라이트 PNG 업로드. 배너와 같은 저장소(Supabase Storage)를 쓰고
   // 돌려받은 주소를 imageUrl 에 넣는다 — 바이너리는 DB 에 넣지 않는다.
@@ -415,6 +425,32 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
     setLastInitial(initial);
     setList(initial);
   }
+  // 고른 분류와 보던 목록 위치를 탭에 기억해 둔다.
+  // 저장 뒤 페이지가 통째로 다시 불러와져도(새 배포 감지 등) 그 분류·그 자리로 돌아온다.
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(FILTER_KEY);
+      if (saved) setFilterState(saved);
+      const y = Number(sessionStorage.getItem(SCROLL_KEY));
+      // 분류를 되돌린 목록이 그려진 뒤에 스크롤한다
+      if (y > 0) requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
+    } catch {}
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        try {
+          sessionStorage.setItem(SCROLL_KEY, String(Math.round(window.scrollY)));
+        } catch {}
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, []);
+
   const visible = activeFilter === ALL ? list : list.filter((i) => i.category === activeFilter);
   // 순서는 분류 안에서만 바꾼다 — 앱도 분류(탭)별로 보여 준다. 서버가 분류 순으로 내려 주므로 처음 나온 순서대로 묶는다.
   const groups = new Map<string, RoomItem[]>();
@@ -451,6 +487,34 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
       router.refresh();
     } finally {
       setOrderBusy(false);
+    }
+  };
+
+  // 노출 토글 — 목록에 먼저 반영하고, 저장이 실패하면 되돌린다
+  const [activeBusy, setActiveBusy] = useState<Set<string>>(new Set());
+  const toggleActive = async (item: RoomItem, isActive: boolean) => {
+    const flip = (v: boolean) => setList((prev) => prev.map((i) => (i.id === item.id ? { ...i, isActive: v } : i)));
+    flip(isActive);
+    setActiveBusy((prev) => new Set(prev).add(item.id));
+    try {
+      const res = await fetch(`/api/room-items/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.message || "저장에 실패했습니다.");
+        flip(!isActive);
+        return;
+      }
+      router.refresh();
+    } finally {
+      setActiveBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   };
 
@@ -607,9 +671,6 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                         <span className="shrink-0 text-xs text-muted-foreground">
                           {item.priceCoins > 0 ? `${item.priceCoins}코인` : "무료"}
                         </span>
-                        <Badge variant={item.isActive ? "success" : "secondary"} className="shrink-0 px-1.5 text-[10px]">
-                          {item.isActive ? "노출" : "숨김"}
-                        </Badge>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
                         <Badge variant="secondary" className="text-[10px]">
@@ -669,7 +730,17 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
                     </div>
 
                     {/* 모바일은 아이콘만 보인다 */}
-                    <div className="flex shrink-0 flex-col gap-1 sm:flex-row sm:gap-1.5">
+                    <div className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-1.5">
+                      {/* 노출/숨김은 수정 창을 열지 않고 바로 바꾼다 */}
+                      <div className="flex h-8 items-center gap-1.5 px-1 text-xs text-muted-foreground">
+                        <span className="w-6 text-right" aria-hidden>{item.isActive ? "노출" : "숨김"}</span>
+                        <Switch
+                          checked={item.isActive}
+                          disabled={activeBusy.has(item.id)}
+                          onCheckedChange={(v) => toggleActive(item, v)}
+                          aria-label={`${item.name} 노출`}
+                        />
+                      </div>
                       <Button variant="outline" size="sm" className="h-8 px-2 sm:px-3" aria-label="수정" onClick={() => startEdit(item)}>
                         <Pencil className="h-3 w-3" />
                         <span className="hidden sm:inline">수정</span>
