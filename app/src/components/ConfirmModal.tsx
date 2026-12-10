@@ -43,8 +43,8 @@ export default function ConfirmModal({
       className="fixed inset-0 z-[100] flex items-center justify-center"
       onClick={onClose}
     >
-      {/* 딤드 — 모바일 영역에만 */}
-      <div className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] h-full bg-black/40 backdrop-blur-sm" />
+      {/* 딤드 — 앱 셸 전체 */}
+      <div className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] [@media(pointer:coarse)]:max-w-none h-full bg-black/40 backdrop-blur-sm" />
 
       <div className="relative w-full max-w-[430px] px-6">
         <div

@@ -201,7 +201,7 @@ function CheckoutContent() {
       </main>
 
       <div
-        className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white px-4 pt-3"
+        className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] [@media(pointer:coarse)]:max-w-none bg-white px-4 pt-3"
         style={{ paddingBottom: 'calc(var(--bottom-nav-space) + 12px)' }}
       >
         <p className="mb-2 text-center text-xs text-neutral-500">

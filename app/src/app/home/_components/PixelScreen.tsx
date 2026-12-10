@@ -1865,7 +1865,12 @@ function drawStillFurniture(
  */
 function zoomLevels(size: ViewSize, scene?: Box, between = false) {
   const b = roomBox(size.offsetX);
-  const fit = (size.viewW * size.dpr) / ((b.x1 - b.x0) * ART);
+  // 태블릿 가로처럼 화면이 납작하면 폭보다 높이(위 카드·아래 탭바 사이)가 먼저 모자란다
+  const roomH = size.viewH - size.safeTop - TOP_UI - Math.max(BOTTOM_UI, size.safeBottom + 80);
+  const fit = Math.min(
+    (size.viewW * size.dpr) / ((b.x1 - b.x0) * ART),
+    (Math.max(roomH, 1) * size.dpr) / ((b.y1 - b.y0) * ART),
+  );
   const base = Math.floor(fit);
   const top = Math.max(habboZoom(size), base * 2, 2);
   const levels = base < 1 ? [fit] : [];

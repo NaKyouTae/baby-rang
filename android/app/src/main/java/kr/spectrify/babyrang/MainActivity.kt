@@ -2,6 +2,7 @@ package kr.spectrify.babyrang
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -133,6 +134,11 @@ class MainActivity : AppCompatActivity() {
         //    스플래시 테마(Theme.BabyRang.Starting)를 실제 앱 테마로 갈아끼우는 일을 하므로,
         //    순서가 바뀌면 스플래시 색이 적용되지 않는다.
         installSplashScreen()
+        // 폰은 세로 고정, 태블릿(가장 짧은 변 600dp 이상)은 기기 회전을 따른다.
+        // 매니페스트의 세로 고정은 폰 기준 기본값이고 태블릿만 여기서 푼다.
+        if (resources.configuration.smallestScreenWidthDp >= 600) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        }
         // 화면 맨 아래까지 그려 하단 광고를 바닥에 붙인다. 앱은 라이트 고정이라 아이콘은 어둡게 둔다.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),

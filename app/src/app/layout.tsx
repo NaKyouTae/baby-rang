@@ -337,9 +337,10 @@ export default function RootLayout({
               iPad 등에서 WebView 뷰포트가 화면보다 커서 화면이 그 가운데만 보여줄 때,
               위/아래 fixed 요소(헤더·하단 네비)가 화면 밖으로 잘리는 문제를 해결한다.
               translate(-50%,-50%) 의 transform 이 fixed 자식들의 컨테이닝 블록이 되어
-              헤더·네비가 이 셸(=보이는 영역) 기준으로 앵커링된다. */}
+              헤더·네비가 이 셸(=보이는 영역) 기준으로 앵커링된다.
+              폭은 터치 기기(폰·태블릿)에서 화면을 꽉 채우고, PC(마우스)에서만 폰 폭(430px)으로 가운데 둔다. */}
           <div
-            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-[430px] overflow-hidden"
+            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-[430px] [@media(pointer:coarse)]:max-w-none overflow-hidden"
             style={{ height: 'var(--app-h, 100dvh)' }}
           >
             <div id="app-scroll-container" className="relative w-full h-full overflow-y-auto overscroll-contain">
@@ -348,7 +349,7 @@ export default function RootLayout({
                   켜 두기만 해도 폰이 뜨거워진다(안드로이드 WebView 는 이 띠 높이가 보통 0 이라 영향이 없었다). */}
               <div
                 aria-hidden
-                className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] bg-white/90 z-[100] pointer-events-none"
+                className="fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] [@media(pointer:coarse)]:max-w-none bg-white/90 z-[100] pointer-events-none"
                 style={{ height: 'var(--safe-area-top)' }}
               />
               <SplashProvider>
