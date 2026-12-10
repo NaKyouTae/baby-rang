@@ -2097,8 +2097,9 @@ function floorOrder(list: Placement[]) {
     const b = (-x - 2 * y) / 2;
     return { p, a0: a, a1: a + f.toRight, b0: b, b1: b + f.toLeft };
   });
-  // 반 픽셀 반올림으로 맞닿은 칸이 살짝 겹쳐 보이는 것은 떨어진 것으로 본다
-  const EPS = 0.5;
+  // 칸 좌표를 1px 단위로 반올림해 저장하고 앞 꼭짓점도 소수라, 맞닿은 가구가 1px 남짓 겹쳐 보인다.
+  // 실제로 겹친 가구는 반 칸(8px) 단위로 겹치므로 2px 까지는 떨어진 것으로 본다.
+  const EPS = 2;
   type Box = (typeof boxes)[number];
   const pastA = (s: Box, t: Box) => s.a0 >= t.a1 - EPS;
   const pastB = (s: Box, t: Box) => s.b0 >= t.b1 - EPS;
