@@ -1862,7 +1862,7 @@ function drawStillFurniture(
 }
 /**
  * 확대 단계 — 하보처럼 몇 단계로 나눈다. 단계마다 그림 픽셀 하나가 기기 픽셀 정수 개라 어느 단계든 도트가 또렷하다.
- * 첫 단계는 방 전체가 화면 폭에 들어가는 가장 큰 정수, 그 위로는 1씩 — 하보 기본(그림 1픽셀 = 화면 1포인트)까지는 꼭 들어간다.
+ * 첫 단계는 방 전체가 화면 폭에 들어가는 가장 큰 정수, 그 위로는 1씩 — 하보 기본(그림 1픽셀 = 화면 1포인트)의 2배까지 간다.
  * 기기 픽셀이 성긴 화면(데스크톱 1배)은 정수 1 도 넘쳐서 첫 단계만 소수로 줄여 보인다.
  */
 function zoomLevels(size: ViewSize, scene?: Box, between = false) {
@@ -1874,7 +1874,8 @@ function zoomLevels(size: ViewSize, scene?: Box, between = false) {
     (Math.max(roomH, 1) * size.dpr) / ((b.y1 - b.y0) * ART),
   );
   const base = Math.floor(fit);
-  const top = Math.max(habboZoom(size), base * 2, 2);
+  // 가장 크게는 하보 기본의 2배까지 — 작은 가구도 손가락으로 집을 수 있게
+  const top = Math.max(habboZoom(size) * 2, base * 4, 4);
   const levels = base < 1 ? [fit] : [];
   for (let n = Math.max(1, base); n <= top; n++) levels.push(n);
   // 둘레 방·빈 자리까지 한눈에 보는 단계 — 정수배가 아니라 도트가 조금 고르지 않지만 전체를 훑어보는 용도다
