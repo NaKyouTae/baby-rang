@@ -2074,10 +2074,46 @@ function drawOrder(list: Placement[]) {
     const f = frameOf(p);
     return p.tileY * TILE + f.ph - f.dh + f.fy;
   };
-  return list
+  const sorted = list
     .map((p, i) => ({ p, i, g: group(p), d: group(p) === 2 ? depth(p) : 0 }))
-    .sort((a, b) => a.g - b.g || a.d - b.d || a.i - b.i)
-    .map((x) => x.p);
+    .sort((a, b) => a.g - b.g || a.d - b.d || a.i - b.i);
+  const floor = sorted.filter((x) => x.g === 2);
+  return [...sorted.filter((x) => x.g !== 2).map((x) => x.p), ...floorOrder(floor.map((x) => x.p))];
+}
+
+/**
+ * 바닥 가구의 앞뒤. 앞 꼭짓점 y 하나로만 줄 세우면, 큰 침대 옆 칸에 붙인 의자처럼
+ * 실제로는 앞에 있는 작은 가구가 앞 꼭짓점이 더 아래로 내려온 큰 가구 뒤로 숨는다.
+ * 그래서 바닥 발자국을 쿼터뷰 두 축(오른쪽 위 a, 왼쪽 위 b)으로 펴서, 한 축에서라도 통째로
+ * 더 뒤(값이 큰 쪽)에 있는 가구를 먼저 그린다. 발자국이 겹쳐 가릴 수 없는 쌍은 받은 순서(앞 꼭짓점 y)를 따른다.
+ */
+function floorOrder(list: Placement[]) {
+  const boxes = list.map((p) => {
+    const f = frameOf(p);
+    // 앞 꼭짓점(칸 좌표만 쓰므로 offsetX 와 무관). 화면 (x, y) → a = (x - 2y) / 2, b = (-x - 2y) / 2
+    const x = p.tileX * TILE + f.fx;
+    const y = p.tileY * TILE + f.ph - f.dh + f.fy;
+    const a = (x - 2 * y) / 2;
+    const b = (-x - 2 * y) / 2;
+    return { p, a0: a, a1: a + f.toRight, b0: b, b1: b + f.toLeft };
+  });
+  // 반 픽셀 반올림으로 맞닿은 칸이 살짝 겹쳐 보이는 것은 떨어진 것으로 본다
+  const EPS = 0.5;
+  type Box = (typeof boxes)[number];
+  const pastA = (s: Box, t: Box) => s.a0 >= t.a1 - EPS;
+  const pastB = (s: Box, t: Box) => s.b0 >= t.b1 - EPS;
+  // 서로 다른 축으로 엇갈려 떨어진 쌍(화면에서 좌우로 나란한 것)은 정하지 않는다 — 정하면 순환이 생긴다
+  const behind = (s: Box, t: Box) => (pastA(s, t) && !pastB(t, s)) || (pastB(s, t) && !pastA(t, s));
+  const out: Placement[] = [];
+  const left = [...boxes];
+  while (left.length) {
+    // 아직 안 그린 것 중 자기보다 뒤에 있는 게 남지 않은 첫 가구. 순환(겹친 가구)이면 받은 순서대로 하나 뺀다.
+    let k = left.findIndex((s) => !left.some((t) => t !== s && behind(t, s)));
+    if (k < 0) k = 0;
+    out.push(left[k].p);
+    left.splice(k, 1);
+  }
+  return out;
 }
 
 /** 고른 가구를 바닥에서 띄우는 높이(방 픽셀). 벽에 건 것은 띄우지 않는다. */
