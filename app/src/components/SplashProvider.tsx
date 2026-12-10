@@ -47,7 +47,7 @@ export default function SplashProvider({
   }, [show]);
 
   // 앱 셸(layout.tsx)은 translate(-50%,-50%) transform 을 가지므로 그 안에 fixed 로 두면
-  // splash 의 inset:0 이 셸 박스(--app-h, PC 에서는 폭 430px)에 갇혀, 화면 전체를 덮는
+  // splash 의 inset:0 이 셸 박스(--app-h)에 갇혀, 화면 전체를 덮는
   // 네이티브 splash 가 사라지는 순간 작은 박스로 "축소"되는 것처럼 보였다.
   // 포털로 document.body 에 직접 렌더해 transform 컨테이닝 블록에서 벗어나면
   // inset:0 이 실제 WebView 뷰포트 전체를 덮어 네이티브 splash 와 영역이 일치한다.

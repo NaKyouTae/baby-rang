@@ -63,7 +63,7 @@ export default function BottomAdBar() {
       data-bottom-nav-root
       // 화면 맨 아래에 바로 붙인다. 세이프에어리어(홈 인디케이터) 만큼 띄우면 광고 아래에
       // 빈 띠가 남는다. 위쪽 요소들은 --bottom-nav-space 로 이 바와의 간격을 잡는다.
-      className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] [@media(pointer:coarse)]:max-w-none z-50"
+      className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full z-50"
     >
       <div
         id={APP_AD_SLOT_ID}
