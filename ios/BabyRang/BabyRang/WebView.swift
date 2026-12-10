@@ -325,6 +325,15 @@ struct WebView: UIViewRepresentable {
             }
         }
 
+        /// 웹 화면 프로세스가 죽었을 때(주로 메모리 부족) 다시 불러온다.
+        /// 이걸 처리하지 않으면 WebView 는 하얀 화면인 채로 멈춰 앱을 껐다 켜야만 돌아온다.
+        /// reload 가 아니라 홈으로 간다 — 지금 주소(예: 설정이 열린 /home?my=1)를 그대로 다시 열면
+        /// 같은 자리에서 또 죽어 계속 다시 불러오기만 할 수 있다.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            adLogger.error("⚠️ 웹 화면 프로세스 종료 — 홈으로 다시 불러옴: \(webView.url?.absoluteString ?? "-", privacy: .public)")
+            webView.load(URLRequest(url: URL(string: "https://babyroom.spectrify.kr/home")!))
+        }
+
         // MARK: - WKUIDelegate (Geolocation permission)
 
         func webView(_ webView: WKWebView,

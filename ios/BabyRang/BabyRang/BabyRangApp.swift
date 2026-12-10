@@ -223,7 +223,10 @@ private struct BottomBannerSlot: View {
                 canLoad: canLoad && didSelectAdMob,
                 isBannerHidden: !isAdMobVisible,
                 onLoaded: { isAdMobLoaded = true },
-                onFailed: { isAdMobLoaded = false }
+                // 실패해도 접지 않는다. 자동 갱신이 노필로 실패해도 SDK 는 이전 광고를 그대로 두는데,
+                // 여기서 접으면 갱신 주기마다 배너가 나왔다 사라졌다를 반복한다.
+                // 아직 한 번도 못 받았으면 isAdMobLoaded 가 false 라 원래대로 접혀 있다.
+                onFailed: {}
             )
             .frame(height: BannerAdView.height)
             .frame(height: isAdMobVisible ? BannerAdView.height : 0)
@@ -235,7 +238,8 @@ private struct BottomBannerSlot: View {
                 canLoad: canLoad && didSelectAdFit,
                 isBannerHidden: !isAdFitVisible,
                 onLoaded: { isAdFitLoaded = true },
-                onFailed: { isAdFitLoaded = false }
+                // AdMob 과 같은 이유로 갱신 실패에는 접지 않는다.
+                onFailed: {}
             )
             .frame(height: AdFitBannerView.height)
             .frame(height: isAdFitVisible ? AdFitBannerView.height : 0)
