@@ -1280,7 +1280,7 @@ export default function PixelScreen(props: Props) {
     const s1 = scaleOf(n, size.dpr);
     const wx = v.x + px / s0;
     const wy = v.y + py / s0;
-    setView(clampView({ n, x: wx - px / s1, y: wy - py / s1 }, size, box));
+    setView(clampView({ n, x: wx - px / s1, y: wy - py / s1 }, size, box, editingRef.current));
   };
 
   // 마우스 휠·트랙패드 집기로도 확대·축소한다. React 의 onWheel 은 기본 동작(페이지 확대)을 못 막아 직접 단다.
@@ -1485,6 +1485,7 @@ export default function PixelScreen(props: Props) {
         { n: v.n, x: pan.vx - dx / s, y: pan.vy - dy / s },
         size,
         sceneBox(size.offsetX, cellSceneRef.current),
+        editingRef.current,
       );
       if (next.x !== v.x || next.y !== v.y) setView(next);
       return;
@@ -1896,8 +1897,9 @@ function habboZoom(size: ViewSize) {
 /**
  * 카메라를 방 안으로 당긴다. 방이 화면(위 카드·아래 탭바 사이)보다 작으면 그 가운데에 두고,
  * 크면 방 끝이 화면 끝(여백 PAN_PAD)까지만 오게 한다.
+ * 꾸미기 중(reach)에는 가로로 방 끝이 화면 가운데까지 오게 끌 수 있다 — 오른쪽 분류 탭·왼쪽 보석에 가린 가장자리에도 가구를 놓게.
  */
-function clampView(v: View, size: ViewSize, box: Box = roomBox(size.offsetX)): View {
+function clampView(v: View, size: ViewSize, box: Box = roomBox(size.offsetX), reach = false): View {
   const s = scaleOf(v.n, size.dpr);
   const b = box;
   const top = size.safeTop + TOP_UI;
@@ -1909,7 +1911,13 @@ function clampView(v: View, size: ViewSize, box: Box = roomBox(size.offsetX)): V
     const max = hi - (to - PAN_PAD) / s;
     return Math.min(Math.max(pos, min), max);
   };
-  return { n: v.n, x: axis(v.x, b.x0, b.x1, 0, size.viewW), y: axis(v.y, b.y0, b.y1, top, Math.max(top + 1, bottom)) };
+  const reachX = (pos: number, lo: number, hi: number, w: number) =>
+    Math.min(Math.max(pos, lo - w / 2 / s), hi - w / 2 / s);
+  return {
+    n: v.n,
+    x: reach ? reachX(v.x, b.x0, b.x1, size.viewW) : axis(v.x, b.x0, b.x1, 0, size.viewW),
+    y: axis(v.y, b.y0, b.y1, top, Math.max(top + 1, bottom)),
+  };
 }
 
 /** 확대 단계 n 에서 지금 보는 방을 화면(위 카드·아래 탭바 사이) 가운데에 */
