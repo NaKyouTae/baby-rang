@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Pencil, Trash2, Upload, X } from "lucide-react";
+import { ChevronDown, ChevronUp, GripVertical, Plus, Pencil, Trash2, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -407,7 +407,52 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
 
   // 고른 분류의 아이템이 전부 지워졌으면 '전체'로 되돌린다
   const activeFilter = chips.some((c) => c.id === filter) ? filter : ALL;
-  const visible = activeFilter === ALL ? initial : initial.filter((i) => i.category === activeFilter);
+
+  // 순서를 바꾸면 서버가 새 목록을 내려 주기 전에 바로 그 순서로 보여 준다
+  const [list, setList] = useState(initial);
+  const [lastInitial, setLastInitial] = useState(initial);
+  if (lastInitial !== initial) {
+    setLastInitial(initial);
+    setList(initial);
+  }
+  const visible = activeFilter === ALL ? list : list.filter((i) => i.category === activeFilter);
+  // 순서는 분류 안에서만 바꾼다 — 앱도 분류(탭)별로 보여 준다. 서버가 분류 순으로 내려 주므로 처음 나온 순서대로 묶는다.
+  const groups = new Map<string, RoomItem[]>();
+  for (const i of visible) groups.set(i.category, [...(groups.get(i.category) ?? []), i]);
+
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
+  const [orderBusy, setOrderBusy] = useState(false);
+  const dragItem = dragId ? list.find((i) => i.id === dragId) : null;
+
+  const reorder = async (category: string, from: number, to: number) => {
+    const group = list.filter((i) => i.category === category);
+    if (orderBusy || from === to || to < 0 || to >= group.length) return;
+    const next = [...group];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    const prev = list;
+    // 다른 분류는 자리를 그대로 두고, 이 분류가 있던 자리에만 새 순서를 채운다
+    let k = 0;
+    setList(list.map((i) => (i.category === category ? next[k++] : i)));
+    setOrderBusy(true);
+    try {
+      const res = await fetch("/api/room-items/reorder", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: next.map((i) => i.id) }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.message || "순서 저장에 실패했습니다.");
+        setList(prev);
+        return;
+      }
+      router.refresh();
+    } finally {
+      setOrderBusy(false);
+    }
+  };
 
   const dialogOpen = creating || !!editing;
   const surfaceFill = form.category === "WALLPAPER" || form.category === "FLOORING";
@@ -458,132 +503,186 @@ export default function RoomItemsClient({ initial }: { initial: RoomItem[] }) {
         </Card>
       )}
 
-      {/* 그림을 보고 고르는 화면이라 바둑판으로 늘어놓는다. 모바일은 3열 고정, 넓은 화면은 폭에 맞춰 늘거나 준다. */}
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(180px,1fr))] sm:gap-3">
-        {visible.map((item) => (
-          <Card
-            key={item.id}
-            className={`flex flex-col overflow-hidden transition-shadow hover:shadow-md ${item.isActive ? "" : "opacity-60"}`}
-          >
-            <button
-              type="button"
-              onClick={() => startEdit(item)}
-              aria-label={`${item.name} 수정`}
-              className="relative aspect-square w-full bg-muted border-b flex items-center justify-center"
-            >
-              {item.imageUrl ? (
-                // 칸 크기는 aspect-square 가 정한다. 그림은 그 안을 꽉 채운 상자에 contain 으로 넣어
-                // 세로로 긴 그림이 칸을 늘리지 않게 한다(max-h-full 은 비율로 정한 높이를 기준으로 못 쓴다).
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={item.imageUrl}
-                  alt=""
-                  className="absolute inset-0 size-full object-contain p-2 sm:p-4"
-                  style={{ imageRendering: "pixelated" }}
-                />
-              ) : (
-                <span className="text-[11px] text-muted-foreground">코드 생성</span>
-              )}
-              <Badge
-                variant={item.isActive ? "success" : "secondary"}
-                className="absolute right-1 top-1 px-1.5 text-[10px] sm:right-2 sm:top-2"
-              >
-                {item.isActive ? "노출" : "숨김"}
-              </Badge>
-            </button>
-
-            <div className="flex flex-1 flex-col gap-1.5 p-2 sm:gap-2 sm:p-3">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-2">
-                <p className="font-semibold text-xs sm:text-sm text-foreground truncate">{item.name}</p>
-                <span className="shrink-0 text-[11px] sm:text-xs text-muted-foreground">
-                  {item.priceCoins > 0 ? `${item.priceCoins}코인` : "무료"}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <Badge variant="secondary" className="text-[10px]">
-                  {CATEGORY[item.category] ?? item.category}
-                </Badge>
-                <Badge variant="secondary" className="text-[10px]">
-                  {SURFACE[item.surface] ?? item.surface}
-                </Badge>
-                {item.dynamicSlot && (
-                  <Badge variant="secondary" className="text-[10px]">
-                    {DYNAMIC[item.dynamicSlot] ?? item.dynamicSlot}
-                  </Badge>
-                )}
-              </div>
-              {/* 방향별 그림 — 올린 방향은 진하게, 안 올린 방향은 점선으로. 벽지·바닥재는 돌리지 않아 뺀다. */}
-              {item.category !== "WALLPAPER" && item.category !== "FLOORING" && (
-                <div className="flex gap-1" aria-label="방향별 그림">
-                  {(
-                    [
-                      ["왼쪽", item.imageUrl],
-                      ["오른쪽", item.sideImageUrl],
-                    ] as const
-                  ).map(([label, url]) => (
-                    <Badge
-                      key={label}
-                      variant={url ? "default" : "outline"}
-                      className={`text-[10px] ${url ? "" : "border-dashed text-muted-foreground"}`}
-                      aria-label={`${label} 그림 ${url ? "있음" : "없음"}`}
-                    >
-                      {label}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              {/* 액션 — 누르면 미리보기와 함께 액션만 고치는 모달이 열린다 */}
-              <button
-                type="button"
-                onClick={() => openActions(item)}
-                aria-label={`${item.name} 액션 보기`}
-                className="flex flex-wrap gap-1 rounded-md text-left outline-offset-2 hover:opacity-80"
-              >
-                {item.affordances?.length ? (
-                  item.affordances.map((a) => (
-                    <Badge key={a} variant="outline" className="text-[10px]">
-                      {AFFORDANCE[a] ?? a}
-                    </Badge>
-                  ))
-                ) : (
-                  <Badge variant="outline" className="border-dashed text-[10px] text-muted-foreground">
-                    <Plus className="h-3 w-3" />
-                    액션 설정
-                  </Badge>
-                )}
-              </button>
-              {/* 모바일 3열에서는 칸이 좁아 키는 숨긴다(수정 창에서 볼 수 있다) */}
-              <p className="hidden sm:block text-[11px] text-muted-foreground/80 truncate font-mono">
-                {item.spriteKey} · {item.tileW}×{item.tileH}칸
-                {item.sideImageUrl && ` · 오른쪽 ${item.sideTileW ?? item.tileW}×${item.sideTileH ?? item.tileH}칸`}
+      {/* 분류마다 앱 꾸미기 화면에 보이는 순서대로 늘어놓는다. 끌어 놓거나 화살표로 순서를 바꾸면 바로 저장된다. */}
+      <div className="flex flex-col gap-4">
+        {[...groups].map(([category, items]) => (
+          <Card key={category} className="overflow-hidden p-0">
+            <div className="flex items-center justify-between border-b bg-muted/50 px-3 py-2">
+              <p className="text-sm font-semibold text-foreground">
+                {CATEGORY[category] ?? category}
+                <span className="ml-1.5 font-normal text-muted-foreground">{items.length}</span>
               </p>
-              {!item.pixelArt && (
-                <p className="text-[11px] text-destructive">예전 그림 · 앱에 안 보임(도트 그림으로 교체 필요)</p>
-              )}
-              {/* 모바일은 아이콘만 보인다 */}
-              <div className="mt-auto flex gap-1 pt-1 sm:gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 flex-1 px-0 sm:px-3"
-                  aria-label="수정"
-                  onClick={() => startEdit(item)}
-                >
-                  <Pencil className="h-3 w-3" />
-                  <span className="hidden sm:inline">수정</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 flex-1 px-0 sm:px-3"
-                  aria-label="삭제"
-                  onClick={() => remove(item)}
-                >
-                  <Trash2 className="h-3 w-3" />
-                  <span className="hidden sm:inline">삭제</span>
-                </Button>
-              </div>
+              <p className="text-[11px] text-muted-foreground">끌어서 순서 변경 · 새 아이템은 맨 위</p>
             </div>
+            <ul className="divide-y">
+              {items.map((item, index) => {
+                const droppable = !!dragItem && dragItem.category === category && dragItem.id !== item.id;
+                const from = dragItem ? items.findIndex((i) => i.id === dragItem.id) : -1;
+                return (
+                  <li
+                    key={item.id}
+                    draggable={!orderBusy}
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = "move";
+                      setDragId(item.id);
+                    }}
+                    onDragEnd={() => {
+                      setDragId(null);
+                      setOverId(null);
+                    }}
+                    onDragOver={(e) => {
+                      if (!droppable) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (overId !== item.id) setOverId(item.id);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragId(null);
+                      setOverId(null);
+                      if (droppable) void reorder(category, from, index);
+                    }}
+                    // 놓을 자리 표시 — 위에서 끌어 내리면 그 행 아래로, 아래에서 끌어 올리면 그 행 위로 들어간다
+                    className={`flex items-center gap-2 px-2 py-2 sm:gap-3 sm:px-3 ${
+                      dragId === item.id ? "opacity-40" : ""
+                    } ${
+                      overId === item.id && droppable
+                        ? from < index
+                          ? "shadow-[inset_0_-2px_0_var(--color-primary)]"
+                          : "shadow-[inset_0_2px_0_var(--color-primary)]"
+                        : ""
+                    } ${item.isActive ? "" : "bg-muted/30"}`}
+                  >
+                    <GripVertical
+                      className="hidden h-4 w-4 shrink-0 cursor-grab text-muted-foreground active:cursor-grabbing sm:block"
+                      aria-hidden
+                    />
+                    {/* 끌기가 안 되는 터치 화면에서도 바꿀 수 있게 한 칸씩 옮기는 버튼 */}
+                    <div className="flex shrink-0 flex-col">
+                      <button
+                        type="button"
+                        aria-label={`${item.name} 위로`}
+                        disabled={orderBusy || index === 0}
+                        onClick={() => reorder(category, index, index - 1)}
+                        className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <ChevronUp className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${item.name} 아래로`}
+                        disabled={orderBusy || index === items.length - 1}
+                        onClick={() => reorder(category, index, index + 1)}
+                        className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <ChevronDown className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <span className="w-5 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{index + 1}</span>
+                    <button
+                      type="button"
+                      onClick={() => startEdit(item)}
+                      aria-label={`${item.name} 수정`}
+                      className={`relative size-14 shrink-0 overflow-hidden rounded-md border bg-muted sm:size-16 ${
+                        item.isActive ? "" : "opacity-60"
+                      }`}
+                    >
+                      {item.imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={item.imageUrl}
+                          alt=""
+                          draggable={false}
+                          className="absolute inset-0 size-full object-contain p-1"
+                          style={{ imageRendering: "pixelated" }}
+                        />
+                      ) : (
+                        <span className="text-[10px] text-muted-foreground">코드 생성</span>
+                      )}
+                    </button>
+
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex items-center gap-2">
+                        <p className="truncate text-sm font-semibold text-foreground">{item.name}</p>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {item.priceCoins > 0 ? `${item.priceCoins}코인` : "무료"}
+                        </span>
+                        <Badge variant={item.isActive ? "success" : "secondary"} className="shrink-0 px-1.5 text-[10px]">
+                          {item.isActive ? "노출" : "숨김"}
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="secondary" className="text-[10px]">
+                          {SURFACE[item.surface] ?? item.surface}
+                        </Badge>
+                        {item.dynamicSlot && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            {DYNAMIC[item.dynamicSlot] ?? item.dynamicSlot}
+                          </Badge>
+                        )}
+                        {/* 방향별 그림 — 올린 방향은 진하게, 안 올린 방향은 점선으로. 벽지·바닥재는 돌리지 않아 뺀다. */}
+                        {item.category !== "WALLPAPER" &&
+                          item.category !== "FLOORING" &&
+                          (
+                            [
+                              ["왼쪽", item.imageUrl],
+                              ["오른쪽", item.sideImageUrl],
+                            ] as const
+                          ).map(([label, url]) => (
+                            <Badge
+                              key={label}
+                              variant={url ? "default" : "outline"}
+                              className={`text-[10px] ${url ? "" : "border-dashed text-muted-foreground"}`}
+                              aria-label={`${label} 그림 ${url ? "있음" : "없음"}`}
+                            >
+                              {label}
+                            </Badge>
+                          ))}
+                        {/* 액션 — 누르면 미리보기와 함께 액션만 고치는 모달이 열린다 */}
+                        <button
+                          type="button"
+                          onClick={() => openActions(item)}
+                          aria-label={`${item.name} 액션 보기`}
+                          className="flex flex-wrap gap-1 rounded-md text-left outline-offset-2 hover:opacity-80"
+                        >
+                          {item.affordances?.length ? (
+                            item.affordances.map((a) => (
+                              <Badge key={a} variant="outline" className="text-[10px]">
+                                {AFFORDANCE[a] ?? a}
+                              </Badge>
+                            ))
+                          ) : (
+                            <Badge variant="outline" className="border-dashed text-[10px] text-muted-foreground">
+                              <Plus className="h-3 w-3" />
+                              액션 설정
+                            </Badge>
+                          )}
+                        </button>
+                      </div>
+                      <p className="hidden truncate font-mono text-[11px] text-muted-foreground/80 sm:block">
+                        {item.spriteKey} · {item.tileW}×{item.tileH}칸
+                        {item.sideImageUrl && ` · 오른쪽 ${item.sideTileW ?? item.tileW}×${item.sideTileH ?? item.tileH}칸`}
+                      </p>
+                      {!item.pixelArt && (
+                        <p className="text-[11px] text-destructive">예전 그림 · 앱에 안 보임(도트 그림으로 교체 필요)</p>
+                      )}
+                    </div>
+
+                    {/* 모바일은 아이콘만 보인다 */}
+                    <div className="flex shrink-0 flex-col gap-1 sm:flex-row sm:gap-1.5">
+                      <Button variant="outline" size="sm" className="h-8 px-2 sm:px-3" aria-label="수정" onClick={() => startEdit(item)}>
+                        <Pencil className="h-3 w-3" />
+                        <span className="hidden sm:inline">수정</span>
+                      </Button>
+                      <Button variant="outline" size="sm" className="h-8 px-2 sm:px-3" aria-label="삭제" onClick={() => remove(item)}>
+                        <Trash2 className="h-3 w-3" />
+                        <span className="hidden sm:inline">삭제</span>
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
           </Card>
         ))}
       </div>

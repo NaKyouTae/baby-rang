@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   UnauthorizedException,
   UploadedFile,
@@ -819,11 +820,54 @@ export class AdminController {
   // 여기서는 아이템을 지우지 말고 isActive 를 끈다 — 지우면 이미 배치된 방이 깨진다.
   @Get('room-items')
   async listRoomItems() {
-    // 앱 꾸미기 화면과 같은 순서 — 같은 분류 안에서는 나중에 등록한 것이 먼저
+    // 앱 꾸미기 화면과 같은 순서 — 같은 분류 안에서는 운영자가 정한 순서, 같으면 나중에 등록한 것이 먼저
     const items = await this.prisma.roomItem.findMany({
-      orderBy: [{ category: 'asc' }, { createdAt: 'desc' }],
+      orderBy: [
+        { category: 'asc' },
+        { sortOrder: 'asc' },
+        { createdAt: 'desc' },
+      ],
     });
     return { items };
+  }
+
+  /**
+   * 한 분류 안의 순서를 통째로 저장한다. ids 는 그 분류 아이템을 보일 순서대로 늘어놓은 것.
+   * 1부터 매긴다 — 새로 등록한 아이템(sortOrder 0)이 그 분류 맨 위에 오게.
+   */
+  @Put('room-items/reorder')
+  async reorderRoomItems(@Body('ids') ids: unknown) {
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      !ids.every((id) => typeof id === 'string') ||
+      new Set(ids).size !== ids.length
+    ) {
+      throw new BadRequestException(
+        'ids 는 겹치지 않는 아이템 id 목록이어야 합니다.',
+      );
+    }
+    const items = await this.prisma.roomItem.findMany({
+      where: { id: { in: ids } },
+      select: { category: true },
+    });
+    if (items.length !== ids.length) {
+      throw new BadRequestException('없는 아이템이 섞여 있습니다.');
+    }
+    if (new Set(items.map((i) => i.category)).size > 1) {
+      throw new BadRequestException(
+        '순서는 같은 분류 안에서만 바꿀 수 있습니다.',
+      );
+    }
+    await this.prisma.$transaction(
+      ids.map((id, i) =>
+        this.prisma.roomItem.update({
+          where: { id },
+          data: { sortOrder: i + 1 },
+        }),
+      ),
+    );
+    return { success: true };
   }
 
   @Post('room-items')
