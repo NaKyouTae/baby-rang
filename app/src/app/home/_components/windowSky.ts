@@ -183,14 +183,22 @@ function sourceMask(url: string, img: HTMLImageElement) {
   return result;
 }
 
-const painted = new Map<string, HTMLCanvasElement>();
+/**
+ * 창문·크기·날씨마다 캔버스 한 장. 구름·비가 움직이면 같은 캔버스에 다시 칠한다.
+ * frame 은 지금 칠해 둔 단계, null 이면 하늘 자리가 없어 받은 그림을 그대로 쓰는 창문이다.
+ *
+ * 예전엔 단계마다 캔버스를 새로 만들어 쌓아 뒀다. 가만히 둬도 1분에 수십 장씩 늘어
+ * 아이패드에서 웹 화면이 메모리 부족으로 꺼졌다(하얀 화면).
+ */
+const painted = new Map<string, { frame: string | null; canvas: HTMLCanvasElement }>();
 
 /**
  * 방에 그릴 크기로 줄인 창문 그림(sprite)에 하늘을 다시 칠한 그림.
- * 같은 그림·크기·날씨면 한 번만 만든다. 판별이 안 되면 받은 그림을 그대로 돌려준다.
+ * 같은 그림·크기·날씨면 캔버스 한 장을 돌려 쓴다. 판별이 안 되면 받은 그림을 그대로 돌려준다.
+ * 돌려준 캔버스는 다음 단계에서 다시 칠해지므로, 부르는 쪽은 받은 즉시 그리고 붙잡아 두지 않는다.
  *
  * step 은 시간 흐름(150ms 마다 1). 구름은 8 step(1.2초)에 한 칸씩 오른쪽으로 흘러가고(창 폭에서 돌아온다),
- * 비는 step 마다 내려온다. 같은 단계면 같은 그림이라 캐시된다 — 구름은 창 폭, 비는 20 가지에서 돈다.
+ * 비는 step 마다 내려온다. 같은 단계 안에서는 다시 칠하지 않는다.
  */
 export function paintWindowSky(
   url: string,
@@ -206,17 +214,23 @@ export function paintWindowSky(
   const rainy = !!palette.drop;
   const cloudShift = rainy ? 0 : Math.floor(step / 8) % W;
   const rainShift = rainy ? step % 20 : 0;
-  const key = `${url}@${W}x${H}|${sky.condition}-${sky.phase}|${cloudShift}:${rainShift}`;
+  const key = `${url}@${W}x${H}|${sky.condition}-${sky.phase}`;
+  const frame = `${cloudShift}:${rainShift}`;
   const hit = painted.get(key);
-  if (hit) return hit;
+  if (hit && (hit.frame === null || hit.frame === frame)) return hit.canvas;
 
   const mask = sourceMask(url, img);
   if (!mask) return sprite;
 
-  const out = document.createElement('canvas');
-  out.width = W;
-  out.height = H;
-  const ctx = out.getContext('2d')!;
+  let out = hit?.canvas;
+  if (!out) {
+    out = document.createElement('canvas');
+    out.width = W;
+    out.height = H;
+  }
+  // 칠할 때마다 픽셀을 읽어 온다 — GPU 에 올려 두면 매번 되읽느라 오히려 무겁다
+  const ctx = out.getContext('2d', { willReadFrequently: true })!;
+  ctx.clearRect(0, 0, W, H);
   ctx.drawImage(sprite, 0, 0);
   const image = ctx.getImageData(0, 0, W, H);
   const px = image.data;
@@ -246,7 +260,7 @@ export function paintWindowSky(
     }
   }
   if (skyBottom < 0) {
-    painted.set(key, sprite);
+    painted.set(key, { frame: null, canvas: sprite });
     return sprite;
   }
 
@@ -290,6 +304,6 @@ export function paintWindowSky(
     }
   }
   ctx.putImageData(image, 0, 0);
-  painted.set(key, out);
+  painted.set(key, { frame, canvas: out });
   return out;
 }
