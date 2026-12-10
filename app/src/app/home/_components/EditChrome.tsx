@@ -99,7 +99,7 @@ export default function EditChrome({
         </button>
       )}
 
-      {/* 저장과 분류 탭 — 아이템이 없는 분류도 전부 띄운다. 폭은 가장 긴 이름(벽지/바닥)에 맞춘다. */}
+      {/* 저장과 분류 탭 — 아이템이 없는 분류도 전부 띄운다. 폭은 가장 긴 이름에 맞춘다. */}
       <div
         className="absolute right-[20px] w-max min-w-[66px] flex flex-col gap-[10px] items-end pointer-events-auto"
         style={{ top: 'calc(var(--safe-area-top) + 80px)' }}
