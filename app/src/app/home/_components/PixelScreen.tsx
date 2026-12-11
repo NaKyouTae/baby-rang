@@ -197,6 +197,22 @@ const NOVEL_MS = 30 * 60 * 1000;
 const CARRY_GAP = [2 * 60_000, 3 * 60_000, 5 * 60_000] as const;
 const CARRY_GAP_FAST = [5_000, 15_000, 25_000] as const;
 
+/**
+ * 그래픽 메모리를 잃은 화면을 새로 불러온다. 다시 불러와도 곧바로 또 잃으면 되풀이되지 않게 1분에 한 번까지만.
+ */
+const GRAPHICS_RELOAD_KEY = 'babyroom:graphics-reload-at';
+function reloadAfterGraphicsLoss() {
+  try {
+    const last = Number(sessionStorage.getItem(GRAPHICS_RELOAD_KEY) ?? 0);
+    if (Date.now() - last < 60_000) return;
+    sessionStorage.setItem(GRAPHICS_RELOAD_KEY, String(Date.now()));
+  } catch {
+    // 저장소를 못 쓰면 되풀이를 막을 수 없어 다시 불러오지 않는다
+    return;
+  }
+  window.location.reload();
+}
+
 /** 엄마 그림 — 자세마다 한 번 구워 둔다 */
 const momCache = new Map<string, HTMLCanvasElement>();
 function momImage(p: MomPose) {
@@ -553,6 +569,33 @@ export default function PixelScreen(props: Props) {
       probe.remove();
     };
   }, []);
+
+  // 그래픽 메모리가 비워졌는지 살핀다. 아이패드는 메모리가 모자라면 큰 캔버스(그래픽 메모리에 올라간 것)의
+  // 내용을 지우는데, 그러면 방·가구 그림 재료가 비어 아기만 남고 버튼 그림도 빠진 채로 멈춘다.
+  // 같은 크기의 시험 캔버스를 하나 칠해 두고, 그게 비면 화면을 새로 불러온다.
+  useEffect(() => {
+    const probe = document.createElement('canvas');
+    // 작은 캔버스는 그래픽 메모리에 올라가지 않아 지워지지 않는다 — 방 그림 재료만큼 크게 만든다
+    probe.width = 512;
+    probe.height = 512;
+    const pc = probe.getContext('2d');
+    if (!pc) return;
+    pc.fillStyle = '#000';
+    pc.fillRect(0, 0, probe.width, probe.height);
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (pc.getImageData(0, 0, 1, 1).data[3] === 0) reloadAfterGraphicsLoss();
+    };
+    const timer = setInterval(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    const canvas = canvasRef.current;
+    canvas?.addEventListener('contextlost', reloadAfterGraphicsLoss);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+      canvas?.removeEventListener('contextlost', reloadAfterGraphicsLoss);
+    };
+  }, [size]);
 
   useEffect(() => {
     if (!size) return;
