@@ -431,6 +431,8 @@ export default function HomeClient() {
   const { open: panels, openPanel, closePanel } = useHistoryPanels();
   const charging = panels.gems;
   const myPageOpen = panels.my;
+  // 설정·보석함은 화면 전체를 덮는다 — 그동안 방과 방 위 버튼은 그리지 않는다(PixelScreen covered)
+  const covered = myPageOpen || charging;
   const [gemsOpenedFromSettings, setGemsOpenedFromSettings] = useState(false);
   const [editing, setEditing] = useState(false);
   // 기록 버튼 구성을 고르는 시트(홈의 MENU 버튼)
@@ -1314,10 +1316,19 @@ export default function HomeClient() {
     setRemoveTarget(null);
   }, []);
 
+  // 방 바탕색은 문서 바탕에 칠한다. 이 화면 div 에 칠하면 방 캔버스 밑에 화면 전체 크기 레이어가 하나 더 생겨
+  // 아이패드의 그래픽 메모리를 13MB 넘게 더 쓴다(문서 바탕은 어차피 있는 레이어다). 다른 화면으로 가면 되돌린다.
+  useEffect(() => {
+    const targets = [document.documentElement, document.body];
+    const before = targets.map((el) => el.style.backgroundColor);
+    for (const el of targets) el.style.backgroundColor = '#EEF0F1';
+    return () => targets.forEach((el, i) => (el.style.backgroundColor = before[i]));
+  }, []);
+
   return (
     // 폰트는 여기 한 곳에서만 정한다. 바텀시트도 이 안에 있어 전부 물려받는다.
     <div
-      className="relative h-full overflow-hidden select-none bg-[#EEF0F1]"
+      className="relative h-full overflow-hidden select-none"
       style={{ fontFamily: 'Galmuri11Fig, Galmuri11, monospace' }}
     >
       <PixelScreen
@@ -1343,8 +1354,11 @@ export default function HomeClient() {
         onPet={handlePet}
         reaction={reaction}
         windowSky={windowSky}
+        covered={covered}
       />
 
+      {/* 가려진 동안은 화면에서 뺀다. contents 라 평소에는 감싼 div 가 없는 것처럼 자리 잡는다. */}
+      <div className={covered ? 'hidden' : 'contents'}>
       {editing ? (
         <EditChrome
           onClose={handleExitEdit}
@@ -1381,6 +1395,7 @@ export default function HomeClient() {
           showTabBar={!myPageOpen && !charging}
         />
       )}
+      </div>
 
       {/* 광고 — 앱은 네이티브 AdMob 이 이 자리를 덮고, 웹은 카카오 애드핏이 들어온다 */}
 

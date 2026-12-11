@@ -111,6 +111,8 @@ interface Props {
   onAddCell?: (cell: CellPos) => void;
   /** 방 하나를 붙이는 값(보석) — 빈 자리 단추에 보석 그림과 함께 적는다 */
   addCellPrice?: number;
+  /** 설정·보석함처럼 화면 전체를 덮는 창이 떠 있다 — 그동안은 그리지 않고 캔버스도 화면에서 뺀다 */
+  covered?: boolean;
 }
 
 type CellSurface = { imageUrl: string | null; pixelArt?: boolean } | null;
@@ -260,6 +262,7 @@ export default function PixelScreen(props: Props) {
     onSelectCell,
     onAddCell,
     addCellPrice = 0,
+    covered = false,
   } = props;
 
   const hostRef = useRef<HTMLDivElement>(null);
@@ -355,9 +358,13 @@ export default function PixelScreen(props: Props) {
   // 렌더 루프는 아이 구성이 실제로 바뀔 때만 다시 세운다.
   // kids 배열은 렌더마다 새로 만들어져서 그대로 deps 에 넣으면 아이들이 계속 제자리로 돌아간다.
   const editingRef = useRef(editing);
+  const coveredRef = useRef(covered);
   useEffect(() => {
     editingRef.current = editing;
   }, [editing]);
+  useEffect(() => {
+    coveredRef.current = covered;
+  }, [covered]);
 
   // 처음 본 시각 — 화면을 연 뒤에 새로 놓인 아이템만 "새것"으로 친다. 저장하지 않는다.
   const firstSeenRef = useRef<Map<string, number> | null>(null);
@@ -517,8 +524,9 @@ export default function PixelScreen(props: Props) {
         offsetX: ROOM_OFFSET_X,
         viewW: r.width,
         viewH: r.height,
-        // 너무 큰 캔버스는 무거워 기기 픽셀 비율 3배까지만 쓴다
-        dpr: Math.min(window.devicePixelRatio || 1, 3),
+        // 너무 큰 캔버스는 무거워 기기 픽셀 비율 3배까지만 쓴다. 태블릿은 화면이 커서 1배로 그린다 —
+        // 도트 그림이라 티가 거의 안 나고, 아이패드의 빠듯한 그래픽 메모리를 캔버스 하나에 13MB 씩 쓰지 않는다.
+        dpr: Math.min(r.width, r.height) >= 600 ? 1 : Math.min(window.devicePixelRatio || 1, 3),
         safeTop,
         safeBottom: Number.isFinite(safeCss) ? safeCss : 0,
       };
@@ -897,6 +905,9 @@ export default function PixelScreen(props: Props) {
       // 탭 전환 등으로 프레임이 크게 벌어져도 순간이동하지 않게 묶는다(평소 간격 FRAME_MS 보다는 넉넉하게)
       const dt = Math.min(0.2, (now - prev) / 1000);
       prev = now;
+      // 가려진 방은 그리지 않는다. 아이패드는 그래픽 메모리 한도(300MB)가 빠듯해, 덮은 창과 방을 함께 그리다가
+      // 그래픽 프로세스가 꺼졌다 켜지기를 되풀이하며 화면이 하얗게 멈췄다.
+      if (coveredRef.current) return;
 
       syncWorld(now);
       // 밤(저녁 8시~아침 7시)에는 침대에서 자는 일이 훨씬 잦다
@@ -1590,7 +1601,13 @@ export default function PixelScreen(props: Props) {
             className="absolute inset-0 w-full h-full"
             // 이게 없으면 브라우저가 보간해서 픽셀 아트가 뭉개진다. 집기·끌기는 방이 직접 받는다(페이지가 확대·스크롤되지 않게).
             // 캔버스를 따로 레이어로 뗀다 — iOS Safari 는 캔버스가 바뀔 때마다 위에 얹힌 버튼·카드까지 같은 레이어로 다시 칠해 폰이 뜨거워졌다.
-            style={{ imageRendering: 'pixelated', touchAction: 'none', willChange: 'transform', transform: 'translateZ(0)' }}
+            style={{
+              imageRendering: 'pixelated',
+              touchAction: 'none',
+              willChange: 'transform',
+              transform: 'translateZ(0)',
+              display: covered ? 'none' : undefined,
+            }}
           />
           {selected && (
             <TransformControls

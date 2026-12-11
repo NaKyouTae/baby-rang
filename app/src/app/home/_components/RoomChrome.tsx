@@ -189,12 +189,14 @@ export default function RoomChrome({
     (side === 'left' ? left : right)[row] = a;
   });
   return (
+    // 덮개 자체는 아무것도 칠하지 않고, 버튼 묶음마다 레이어를 따로 뗀다(transform-gpu).
+    // 덮개에 직접 칠하면 화면 전체 크기 레이어가 하나 더 생겨, 아이패드처럼 큰 화면에서 그래픽 메모리를 크게 잡아먹는다.
     <div
       className="absolute inset-0 pointer-events-none"
     >
       {/* 상단 — 아이 정보, 보기·꾸미기, 오늘 상태 */}
       <div
-        className="absolute left-[20px] right-[20px] flex flex-col gap-[10px] pointer-events-auto"
+        className="absolute left-[20px] right-[20px] flex flex-col gap-[10px] pointer-events-auto transform-gpu"
         style={{ top: 'calc(var(--safe-area-top) + 20px)' }}
       >
         <div className="flex gap-[10px] items-center">
@@ -224,7 +226,7 @@ export default function RoomChrome({
 
       {/* 재화(왼쪽)와 기록 메뉴 고르기(오른쪽). 누르는 자리를 넉넉히 두려고 위아래로 늘린다. */}
       <div
-        className="absolute left-[20px] right-[20px] flex items-center justify-between pointer-events-none"
+        className="absolute left-[20px] right-[20px] flex items-center justify-between pointer-events-none transform-gpu"
         style={{ top: 'calc(var(--safe-area-top) + 126px)' }}
       >
         {/* 누르면 보석함으로 */}
@@ -296,7 +298,7 @@ function ActionColumn({
 }) {
   return (
     <div
-      className="absolute w-[48px] flex flex-col justify-center gap-[20px] items-start pointer-events-none"
+      className="absolute w-[48px] flex flex-col justify-center gap-[20px] items-start pointer-events-none transform-gpu"
       style={{
         [side]: 20,
         // MENU 행의 아래(118 + 44)부터 하단 탭바의 위까지를 중앙 정렬 영역으로 쓴다.
