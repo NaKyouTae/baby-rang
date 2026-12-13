@@ -234,6 +234,7 @@ class BabyRangWidgetProvider : AppWidgetProvider() {
             val multi = WidgetStore.childOrder(summary).size > 1
             views.setViewVisibility(R.id.widget_next, if (multi) View.VISIBLE else View.GONE)
             views.setOnClickPendingIntent(R.id.widget_next, actionIntent(context, ACTION_NEXT_CHILD, 1))
+            views.setOnClickPendingIntent(R.id.widget_refresh, actionIntent(context, ACTION_REFRESH, 2))
 
             val canEndSleep = summary.optBoolean("canEndSleep", false)
             val actions = summary.optJSONArray("quickActions")

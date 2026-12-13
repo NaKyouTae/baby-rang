@@ -64,6 +64,20 @@
                     android:textColor="@color/widget_brand"
                     android:textSize="11sp"
                     android:textStyle="bold" />
+
+                <!-- 새로고침 — 다른 기기에서 남긴 기록·바꾼 버튼 구성을 바로 받아 온다 -->
+                <TextView
+                    android:id="@+id/widget_refresh"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/widget_badge_bg"
+                    android:contentDescription="새로고침"
+                    android:gravity="center"
+                    android:text="↻"
+                    android:textColor="@color/widget_brand"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- 빈 칸. RemoteViews 는 View 를 못 쓴다 -->

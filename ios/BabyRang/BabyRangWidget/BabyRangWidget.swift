@@ -77,6 +77,13 @@ struct QuickRecordIntent: AppIntent {
     }
 }
 
+/// 위젯의 새로고침 버튼 — 할 일은 없고, 끝나면 WidgetKit 이 타임라인을 다시 받아 서버 값으로 그린다
+struct RefreshWidgetIntent: AppIntent {
+    static var title: LocalizedStringResource = "위젯 새로고침"
+    static var isDiscoverable: Bool = false
+    func perform() async throws -> some IntentResult { .result() }
+}
+
 /// 아기방 기록 버튼 — 앱 RoomChrome 의 MENU_OPTIONS 와 같은 id·이름
 enum QuickAction {
     static let label: [String: String] = [
@@ -90,6 +97,21 @@ enum QuickAction {
     ]
     /// 버튼을 고른 적 없을 때 앱이 보여 주는 앞의 네 개(DEFAULT_MENU)
     static let fallback = ["pumping", "pumped", "diaper", "breast"]
+    /// 잠금화면 아이콘. 잠금화면은 단색으로만 그려져 컬러 그림이 뭉개지므로 SF Symbols 를 쓴다.
+    static let symbol: [String: String] = [
+        "formula": "waterbottle.fill",
+        "breast": "heart.fill",
+        "pumped": "drop.fill",
+        "pumping": "drop.halffull",
+        "babyfood": "fork.knife",
+        "sleep": "moon.zzz.fill",
+        "diaper": "humidity.fill",
+    ]
+
+    /// 버튼 이름 — 진행 중인 수면이 있으면 수면 버튼은 '수면종료'
+    static func title(_ action: String, canEndSleep: Bool) -> String {
+        action == "sleep" && canEndSleep ? "수면종료" : (label[action] ?? action)
+    }
 }
 
 // MARK: - Model
@@ -337,6 +359,15 @@ private func minuteTimeline(_ state: EntryState) -> Timeline<BabyEntry> {
 
 // MARK: - Relative time (KO)
 
+/// 잠금화면 한 줄용 짧은 표기 — '25분', '3시간', '방금'
+private func shortAgo(_ date: Date?, now: Date) -> String {
+    guard let date else { return "-" }
+    let mins = max(0, Int(now.timeIntervalSince(date))) / 60
+    if mins < 1 { return "방금" }
+    if mins < 60 { return "\(mins)분" }
+    return "\(mins / 60)시간"
+}
+
 // 앱 formatElapsed(useLastRecords.ts)와 같은 표기 — 일 단위로 묶지 않고 시간을 그대로 쌓는다
 private func agoText(_ date: Date?, now: Date) -> String {
     guard let date else { return "기록 없음" }
@@ -484,7 +515,7 @@ struct BabyRangWidgetEntryView: View {
     }
 
     private func quickButton(_ action: String, _ s: BabySummary) -> some View {
-        let label = action == "sleep" && s.canEndSleep ? "수면종료" : (QuickAction.label[action] ?? action)
+        let label = QuickAction.title(action, canEndSleep: s.canEndSleep)
         return Button(intent: QuickRecordIntent(action: action, childId: s.childId)) {
             VStack(spacing: 3) {
                 Image("act_\(action)")
@@ -537,6 +568,16 @@ struct BabyRangWidgetEntryView: View {
                         .foregroundStyle(Color.brand)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Capsule().fill(Color.brand.opacity(0.12)))
+                    // 새로고침 — 다른 기기에서 남긴 기록·바꾼 버튼 구성을 바로 받아 온다
+                    Button(intent: RefreshWidgetIntent()) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.brand)
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.brand.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("새로고침")
                 }
                 Spacer(minLength: 10)
                 // 값 텍스트는 모두 동일 고정 크기(자동축소 없음)
@@ -633,6 +674,93 @@ struct LockProvider: AppIntentTimelineProvider {
     func timeline(for configuration: SelectChildIntent, in context: Context) async -> Timeline<BabyEntry> {
         let state = await WidgetAPI.fetchSummary(childIdOverride: configuration.child?.id)
         return minuteTimeline(state)
+    }
+}
+
+// MARK: - 잠금화면 기록 버튼 위젯 — 아기방 기록 버튼 앞 네 개를 한 줄로(누르면 바로 기록)
+
+struct LockButtonsView: View {
+    var entry: BabyEntry
+
+    var body: some View {
+        switch entry.state {
+        case .loggedOut:
+            Text("로그인 필요").font(.caption2)
+        case .noChild:
+            Text("아이 등록 필요").font(.caption2)
+        case .summary(let s):
+            VStack(spacing: 3) {
+                recordsLine(s)
+                HStack(spacing: 4) {
+                    ForEach(Array(s.quickActions.prefix(4)), id: \.self) { action in
+                        button(action, s)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // 아주 짧은 기록 한 줄(수면·수유·기저귀) — 누르면 새로고침
+    private func recordsLine(_ s: BabySummary) -> some View {
+        let now = entry.date
+        return Button(intent: RefreshWidgetIntent()) {
+            HStack(spacing: 6) {
+                stat("moon.zzz.fill", shortAgo(s.lastSleepAt, now: now))
+                stat("waterbottle.fill", shortAgo(s.lastFeedingAt, now: now))
+                stat("humidity.fill", shortAgo(s.lastDiaperAt, now: now))
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 9, weight: .bold))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("수면 \(shortAgo(s.lastSleepAt, now: now)) 전, 수유 \(shortAgo(s.lastFeedingAt, now: now)) 전, 기저귀 \(shortAgo(s.lastDiaperAt, now: now)) 전. 새로고침")
+    }
+
+    private func stat(_ symbol: String, _ value: String) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: symbol).font(.system(size: 9))
+            Text(value)
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+    }
+
+    private func button(_ action: String, _ s: BabySummary) -> some View {
+        let ending = action == "sleep" && s.canEndSleep
+        let title = QuickAction.title(action, canEndSleep: s.canEndSleep)
+        return Button(intent: QuickRecordIntent(action: action, childId: s.childId)) {
+            VStack(spacing: 2) {
+                Image(systemName: ending ? "sun.max.fill" : (QuickAction.symbol[action] ?? "plus"))
+                    .font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.16))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title) 기록")
+    }
+}
+
+struct BabyRangLockButtonsWidget: Widget {
+    let kind = "BabyRangLockButtonsWidget"
+
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: kind, intent: SelectChildIntent.self, provider: LockProvider()) { entry in
+            LockButtonsView(entry: entry)
+                .containerBackground(.clear, for: .widget)
+        }
+        .configurationDisplayName("베이비룸 기록 버튼 (잠금화면)")
+        .description("마지막 수면·수유·기저귀를 짧게 보여 주고, 아기방 기록 버튼 중 앞의 네 개로 바로 기록합니다.")
+        .supportedFamilies([.accessoryRectangular])
     }
 }
 
