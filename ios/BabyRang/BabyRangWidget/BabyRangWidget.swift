@@ -434,68 +434,26 @@ private extension Color {
     static let sub   = Color(red: 128 / 255, green: 137 / 255, blue: 145 / 255)  // #808991
 }
 
+/// 홈 화면 위젯(중간 크기) — 왼쪽 요약 + 오른쪽 기록 버튼 2×2
 struct BabyRangWidgetEntryView: View {
-    @Environment(\.widgetFamily) private var family
     var entry: BabyEntry
 
-    // 홈 위젯 값/라벨 폰트 — 작은 위젯은 긴 값("11시간 54분 전")도 잘리지 않게 작게,
-    // 미디엄은 넓으니 크게. 세 행은 항상 같은 크기.
-    // 미디엄은 오른쪽에 기록 버튼이 들어가 요약 폭이 스몰과 비슷하다.
-    private var homeFontSize: CGFloat { family == .systemMedium ? 13 : 12 }
+    // 세 행은 항상 같은 크기. 오른쪽에 기록 버튼이 들어가 요약 폭이 좁다.
+    private let homeFontSize: CGFloat = 13
 
     @ViewBuilder
     var body: some View {
         switch entry.state {
         case .loggedOut:
-            statusText("로그인 필요")
+            centered("로그인 필요")
         case .noChild:
-            statusText("아이 등록 필요")
+            centered("아이 등록 필요")
         case .summary(let s):
-            if family == .accessoryRectangular {
-                rectangularView(s)   // 잠금화면
-            } else {
-                content(s)           // 홈 화면(systemSmall/Medium)
+            HStack(spacing: 12) {
+                summaryView(s)
+                quickGrid(s)
+                    .frame(width: 148)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func statusText(_ text: String) -> some View {
-        if family == .accessoryRectangular {
-            Text(text).font(.caption2)
-        } else {
-            centered(text)
-        }
-    }
-
-    // MARK: 잠금화면 — 가로 사각형: 헤더(이름·디데이) + 수유/수면/기저귀 세로 나열
-    private func rectangularView(_ s: BabySummary) -> some View {
-        let now = entry.date
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Text(s.childName)
-                    .font(.caption2.weight(.bold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(ddayText(s.birthDate, now: now))
-                    .font(.caption2.weight(.semibold))
-            }
-            lockRow("수면", agoText(s.lastSleepAt, now: now))
-            lockRow("수유", agoText(s.lastFeedingAt, now: now))
-            lockRow("기저귀", agoText(s.lastDiaperAt, now: now))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-
-    // 잠금화면은 단색 렌더링 — 색 지정 없이 시스템 틴트에 맡긴다.
-    private func lockRow(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label).font(.caption2)
-            Spacer(minLength: 4)
-            Text(value)
-                .font(.caption2.weight(.semibold))
-                .monospacedDigit()
-                .lineLimit(1)
         }
     }
 
@@ -507,20 +465,6 @@ struct BabyRangWidgetEntryView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: 홈 화면 — 미디엄은 왼쪽 요약 + 오른쪽 기록 버튼 2×2, 스몰은 요약만
-    @ViewBuilder
-    private func content(_ s: BabySummary) -> some View {
-        if family == .systemMedium {
-            HStack(spacing: 12) {
-                summaryView(s)
-                quickGrid(s)
-                    .frame(width: 148)
-            }
-        } else {
-            summaryView(s)
-        }
     }
 
     // 기록 버튼 2×2 — 아기방 기록 버튼의 앞 네 개
@@ -579,7 +523,7 @@ struct BabyRangWidgetEntryView: View {
             Image("WidgetLogo")
                 .resizable()
                 .scaledToFit()
-                .frame(width: family == .systemMedium ? 90 : 116, height: family == .systemMedium ? 90 : 116)
+                .frame(width: 90, height: 90)
                 .opacity(0.20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
@@ -680,9 +624,9 @@ struct BabyRangWidget: Widget {
                     .padding()
             }
         }
-        .configurationDisplayName("베이비룸 요약")
-        .description("마지막 수면·수유·기저귀 시간을 보여주고, 중간 크기에서는 버튼으로 바로 기록합니다.")
-        .supportedFamilies([.systemSmall, .systemMedium])   // 홈 화면 (탭 페이징)
+        .configurationDisplayName("베이비룸")
+        .description("마지막 수면·수유·기저귀 시간을 보여주고, 버튼으로 바로 기록합니다. (아이 여러 명이면 탭으로 전환)")
+        .supportedFamilies([.systemMedium])   // 홈 화면 — 기록 버튼이 들어가는 중간 크기만
     }
 }
 
@@ -783,35 +727,18 @@ struct LockButtonsView: View {
     }
 }
 
-struct BabyRangLockButtonsWidget: Widget {
-    let kind = "BabyRangLockButtonsWidget"
+// 예전 잠금화면 요약 위젯과 같은 kind 를 쓴다 — 이미 올려 둔 위젯이 업데이트만으로 새 기록 버튼 위젯이 되고,
+// 위젯 목록에도 새 종류를 따로 찾을 필요 없이 그 자리에 나온다.
+struct BabyRangLockWidget: Widget {
+    let kind = "BabyRangLockWidget"
 
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectChildIntent.self, provider: LockProvider()) { entry in
             LockButtonsView(entry: entry)
                 .containerBackground(.clear, for: .widget)
         }
-        .configurationDisplayName("베이비룸 기록 버튼 (잠금화면)")
-        .description("마지막 수면·수유·기저귀를 짧게 보여 주고, 아기방 기록 버튼 중 앞의 네 개로 바로 기록합니다.")
-        .supportedFamilies([.accessoryRectangular])
-    }
-}
-
-struct BabyRangLockWidget: Widget {
-    let kind = "BabyRangLockWidget"
-
-    var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: kind, intent: SelectChildIntent.self, provider: LockProvider()) { entry in
-            if #available(iOS 17.0, *) {
-                BabyRangWidgetEntryView(entry: entry)
-                    .containerBackground(.background, for: .widget)
-            } else {
-                BabyRangWidgetEntryView(entry: entry)
-                    .padding()
-            }
-        }
-        .configurationDisplayName("베이비룸 (잠금화면)")
-        .description("아이별 마지막 수면·수유·기저귀 시간. 위젯을 길게 눌러 아이를 선택하세요.")
+        .configurationDisplayName("베이비룸 기록 버튼")
+        .description("마지막 수면·수유·기저귀를 짧게 보여 주고, 아기방 기록 버튼 중 앞의 네 개로 바로 기록합니다. 길게 눌러 아이를 고를 수 있어요.")
         .supportedFamilies([.accessoryRectangular])
     }
 }
