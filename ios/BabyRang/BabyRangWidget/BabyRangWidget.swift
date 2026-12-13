@@ -271,26 +271,6 @@ private enum WidgetAPI {
         WidgetStore.saveQuickSummary(summaryData, childId: childId)
     }
 
-    // 아이 목록만 조회 (잠금화면 구성형 위젯의 아이 선택지용)
-    static func fetchChildren() async -> [ChildDTO] {
-        guard let token = WidgetStore.token,
-              let base = WidgetStore.apiBase,
-              let url = URL(string: "\(base)/growth-records/widget-summary")
-        else { return [] }
-        var req = URLRequest(url: url)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.timeoutInterval = 15
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            if let http = resp as? HTTPURLResponse, http.statusCode != 200 { return [] }
-            if data.isEmpty || String(data: data, encoding: .utf8) == "null" { return [] }
-            return try JSONDecoder().decode(SummaryDTO.self, from: data).children ?? []
-        } catch {
-            return []
-        }
-    }
-
     private static let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -310,40 +290,6 @@ private enum WidgetAPI {
         f.timeZone = TimeZone(identifier: "Asia/Seoul")
         return f.date(from: s)
     }
-}
-
-// MARK: - 아이 선택 (잠금화면 구성형 위젯용, App Intents)
-
-struct ChildEntity: AppEntity {
-    let id: String
-    let name: String
-
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "아이"
-    static var defaultQuery = ChildQuery()
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
-}
-
-struct ChildQuery: EntityQuery {
-    func entities(for identifiers: [String]) async throws -> [ChildEntity] {
-        let all = await WidgetAPI.fetchChildren()
-        return all
-            .filter { identifiers.contains($0.id) }
-            .map { ChildEntity(id: $0.id, name: $0.name) }
-    }
-    func suggestedEntities() async throws -> [ChildEntity] {
-        await WidgetAPI.fetchChildren().map { ChildEntity(id: $0.id, name: $0.name) }
-    }
-    func defaultResult() async -> ChildEntity? {
-        try? await suggestedEntities().first
-    }
-}
-
-struct SelectChildIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "아이 선택"
-    static var description = IntentDescription("위젯에 표시할 아이를 선택합니다.")
-
-    @Parameter(title: "아이")
-    var child: ChildEntity?
 }
 
 // MARK: - Timeline Provider
@@ -372,13 +318,13 @@ struct Provider: TimelineProvider {
     }
 }
 
-/// 서버 값은 그대로 두고 1분마다 '~분 전'만 다시 그리는 항목을 한 시간치 만든다(네트워크 없음).
+/// 서버 값은 그대로 두고 1분마다 '~분 전'만 다시 그리는 항목을 30분치 만든다(네트워크 없음).
 /// 서버는 15분 뒤 다시 묻는다(iOS가 예산 내에서 조정 — 실제 간격은 더 길 수 있음).
 /// 기록 버튼·앱의 기록 저장은 그와 상관없이 바로 다시 그린다.
 private func minuteTimeline(_ state: EntryState) -> Timeline<BabyEntry> {
     let now = Date()
     let start = Calendar.current.dateInterval(of: .minute, for: now)?.start ?? now
-    let entries = [BabyEntry(date: now, state: state)] + (1...60).map { i in
+    let entries = [BabyEntry(date: now, state: state)] + (1...30).map { i in
         BabyEntry(date: start.addingTimeInterval(Double(i) * 60), state: state)
     }
     let next = now.addingTimeInterval(15 * 60)
@@ -630,27 +576,7 @@ struct BabyRangWidget: Widget {
     }
 }
 
-// MARK: - 잠금화면 위젯 (구성형 — 인스턴스마다 아이 선택, 여러 개 등록 가능)
 
-struct LockProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> BabyEntry {
-        BabyEntry(date: Date(), state: .summary(BabySummary(
-            childName: "우리 아기", birthDate: Date(),
-            lastFeedingAt: Date().addingTimeInterval(-3600),
-            lastSleepAt: Date().addingTimeInterval(-1800),
-            lastDiaperAt: Date().addingTimeInterval(-7200))))
-    }
-
-    func snapshot(for configuration: SelectChildIntent, in context: Context) async -> BabyEntry {
-        let state = await WidgetAPI.fetchSummary(childIdOverride: configuration.child?.id)
-        return BabyEntry(date: Date(), state: state)
-    }
-
-    func timeline(for configuration: SelectChildIntent, in context: Context) async -> Timeline<BabyEntry> {
-        let state = await WidgetAPI.fetchSummary(childIdOverride: configuration.child?.id)
-        return minuteTimeline(state)
-    }
-}
 
 // MARK: - 잠금화면 기록 버튼 위젯 — 아기방 기록 버튼 앞 네 개를 한 줄로(누르면 바로 기록)
 
@@ -729,16 +655,18 @@ struct LockButtonsView: View {
 
 // 예전 잠금화면 요약 위젯과 같은 kind 를 쓴다 — 이미 올려 둔 위젯이 업데이트만으로 새 기록 버튼 위젯이 되고,
 // 위젯 목록에도 새 종류를 따로 찾을 필요 없이 그 자리에 나온다.
+// 홈 위젯과 같은 Provider(StaticConfiguration)를 쓴다. 아이를 고르는 구성형(AppIntentConfiguration)은
+// 잠금화면에서 타임라인을 못 받아 스켈레톤만 보였다. 아이는 홈 위젯처럼 선택된 아이(다음 아이 탭)를 따른다.
 struct BabyRangLockWidget: Widget {
     let kind = "BabyRangLockWidget"
 
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: kind, intent: SelectChildIntent.self, provider: LockProvider()) { entry in
+        StaticConfiguration(kind: kind, provider: Provider()) { entry in
             LockButtonsView(entry: entry)
                 .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("베이비룸 기록 버튼")
-        .description("마지막 수면·수유·기저귀를 짧게 보여 주고, 아기방 기록 버튼 중 앞의 네 개로 바로 기록합니다. 길게 눌러 아이를 고를 수 있어요.")
+        .description("마지막 수면·수유·기저귀를 짧게 보여 주고, 아기방 기록 버튼 중 앞의 네 개로 바로 기록합니다.")
         .supportedFamilies([.accessoryRectangular])
     }
 }
