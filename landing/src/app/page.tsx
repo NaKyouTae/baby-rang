@@ -141,9 +141,6 @@ export default function LandingPage() {
             <a href={`${APP_URL}/settings/privacy`} className="underline-offset-2 hover:underline">
               개인정보처리방침
             </a>
-            <a href={APP_URL} className="underline-offset-2 hover:underline">
-              웹으로 열기
-            </a>
           </nav>
         </div>
       </footer>
