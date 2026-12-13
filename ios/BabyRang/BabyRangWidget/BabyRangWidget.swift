@@ -561,8 +561,8 @@ struct BabyRangWidget: Widget {
 
 // MARK: - 잠금화면 위젯 — 이름·D+ 와 마지막 수면·수유·기저귀(버튼 없음)
 
-/// 경과 시간은 시스템 상대 시각(Text(date, style: .relative))으로 그려서
-/// 타임라인을 다시 받지 않아도 잠금화면에서 계속 흘러간다.
+/// 경과 시간은 아기방과 같은 '몇 시간 몇 분 전' 표기다. 타임라인이 1분마다 항목을 갖고 있어 분 단위로 흐른다.
+/// (시스템 상대 시각 Text(style: .relative)는 위젯 언어가 영어라 영어로 나와서 쓰지 않는다)
 struct LockSummaryView: View {
     var entry: BabyEntry
 
@@ -583,29 +583,23 @@ struct LockSummaryView: View {
                         .font(.caption2.weight(.semibold))
                 }
                 // 아기방 화면과 같은 순서·이름
-                row("수면", s.lastSleepAt)
-                row("수유", s.lastFeedingAt)
-                row("기저귀", s.lastDiaperAt)
+                row("수면", agoText(s.lastSleepAt, now: entry.date))
+                row("수유", agoText(s.lastFeedingAt, now: entry.date))
+                row("기저귀", agoText(s.lastDiaperAt, now: entry.date))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
     }
 
     // 잠금화면은 단색 렌더링 — 색 지정 없이 시스템 틴트에 맡긴다.
-    private func row(_ label: String, _ date: Date?) -> some View {
+    private func row(_ label: String, _ value: String) -> some View {
         HStack(spacing: 4) {
             Text(label).font(.caption2)
             Spacer(minLength: 4)
-            Group {
-                if let date {
-                    Text(date, style: .relative) + Text(" 전")
-                } else {
-                    Text("기록 없음")
-                }
-            }
-            .font(.caption2.weight(.semibold))
-            .monospacedDigit()
-            .lineLimit(1)
+            Text(value)
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
         }
     }
 }
