@@ -2,7 +2,8 @@
 //  BabyRangWidget.swift
 //  BabyRangWidget
 //
-//  홈 화면 위젯 — 아이 이름/디데이 + 마지막 수유·수면·기저귀 경과시간.
+//  홈 화면 위젯 — 아이 이름/디데이 + 마지막 수면·수유·기저귀 경과시간(아기방 화면과 같은 값).
+//  미디엄 크기는 아기방 기록 버튼 중 앞의 네 개를 함께 보여 주고, 누르면 바로 기록한다(iOS 17 인터랙티브 위젯).
 //  App Group에 저장된 위젯 토큰으로 NestJS API를 직접 호출(최신성 우선).
 //  절대 시각만 받아 "~전"은 기기에서 계산 → 새로고침 사이에도 경과시간이 흘러감.
 //
@@ -21,6 +22,13 @@ private enum WidgetStore {
     private static var defaults: UserDefaults? { UserDefaults(suiteName: appGroupId) }
     static var token: String? { defaults?.string(forKey: "widget.token") }
     static var apiBase: String? { defaults?.string(forKey: "widget.apiBase") }
+    /// 앱이 넘겨 둔 빠른 기록 기본값(기저귀 종류·밤잠 시간대 등). 기록할 때 서버로 그대로 보낸다.
+    static var quickPrefs: [String: Any] {
+        guard let data = defaults?.data(forKey: "widget.quickPrefs"),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [:] }
+        return obj
+    }
 
     // 탭-페이징 상태: 현재 선택된 아이 + 전체 아이 순서(다음 아이 계산용)
     static var selectedChildId: String? {
@@ -47,9 +55,47 @@ struct NextChildIntent: AppIntent {
     }
 }
 
+// MARK: - 기록 버튼을 누르면 바로 기록하는 App Intent (iOS 17+)
+
+struct QuickRecordIntent: AppIntent {
+    static var title: LocalizedStringResource = "바로 기록"
+    // 단축어 앱 목록에는 띄우지 않는다 — 위젯 버튼 전용
+    static var isDiscoverable: Bool = false
+
+    @Parameter(title: "기록") var action: String
+    @Parameter(title: "아이") var childId: String
+
+    init() {}
+    init(action: String, childId: String) {
+        self.action = action
+        self.childId = childId
+    }
+
+    func perform() async throws -> some IntentResult {
+        await WidgetAPI.quickRecord(action: action, childId: childId)
+        return .result()   // perform 완료 후 WidgetKit이 타임라인을 다시 받아 '방금 전'으로 그린다
+    }
+}
+
+/// 아기방 기록 버튼 — 앱 RoomChrome 의 MENU_OPTIONS 와 같은 id·이름
+enum QuickAction {
+    static let label: [String: String] = [
+        "formula": "분유수유",
+        "breast": "모유수유",
+        "pumped": "유축수유",
+        "pumping": "유축",
+        "babyfood": "이유식",
+        "sleep": "수면",
+        "diaper": "기저귀",
+    ]
+    /// 버튼을 고른 적 없을 때 앱이 보여 주는 앞의 네 개(DEFAULT_MENU)
+    static let fallback = ["pumping", "pumped", "diaper", "breast"]
+}
+
 // MARK: - Model
 
 struct BabySummary {
+    var childId: String = ""
     var childName: String
     var birthDate: Date?
     var lastFeedingAt: Date?
@@ -57,6 +103,10 @@ struct BabySummary {
     var lastDiaperAt: Date?
     var pageIndex: Int = 0
     var pageCount: Int = 1
+    /// 위젯 기록 버튼 네 개(아기방 기록 버튼의 앞 네 개)
+    var quickActions: [String] = QuickAction.fallback
+    /// 진행 중인 수면이 있어 수면 버튼이 '수면종료'가 되는가
+    var canEndSleep: Bool = false
 }
 
 struct BabyEntry: TimelineEntry {
@@ -85,6 +135,12 @@ private struct SummaryDTO: Decodable {
     let lastSleepAt: String?
     let lastDiaperAt: String?
     let children: [ChildDTO]?   // 구버전 백엔드 호환 — 없으면 단일 아이로 동작
+    let quickActions: [String]? // 구버전 백엔드엔 없다
+    let canEndSleep: Bool?
+}
+
+private struct QuickResultDTO: Decodable {
+    let summary: SummaryDTO?
 }
 
 private enum WidgetAPI {
@@ -118,22 +174,51 @@ private enum WidgetAPI {
                 return .noChild
             }
             let dto = try JSONDecoder().decode(SummaryDTO.self, from: data)
-            // 다음-아이 계산을 위해 순서 저장, 현재 아이의 페이지 인덱스 계산
-            let order = (dto.children ?? []).map { $0.id }
-            WidgetStore.childOrder = order
-            let idx = order.firstIndex(of: dto.childId) ?? 0
-            return .summary(BabySummary(
-                childName: dto.childName,
-                birthDate: parseDate(dto.birthDate),
-                lastFeedingAt: parseISO(dto.lastFeedingAt),
-                lastSleepAt: parseISO(dto.lastSleepAt),
-                lastDiaperAt: parseISO(dto.lastDiaperAt),
-                pageIndex: idx,
-                pageCount: max(order.count, 1)
-            ))
+            return state(from: dto)
         } catch {
             return .loggedOut
         }
+    }
+
+    private static func state(from dto: SummaryDTO) -> EntryState {
+        // 다음-아이 계산을 위해 순서 저장, 현재 아이의 페이지 인덱스 계산
+        let order = (dto.children ?? []).map { $0.id }
+        WidgetStore.childOrder = order
+        let idx = order.firstIndex(of: dto.childId) ?? 0
+        let actions = (dto.quickActions ?? []).filter { QuickAction.label[$0] != nil }
+        return .summary(BabySummary(
+            childId: dto.childId,
+            childName: dto.childName,
+            birthDate: parseDate(dto.birthDate),
+            lastFeedingAt: parseISO(dto.lastFeedingAt),
+            lastSleepAt: parseISO(dto.lastSleepAt),
+            lastDiaperAt: parseISO(dto.lastDiaperAt),
+            pageIndex: idx,
+            pageCount: max(order.count, 1),
+            quickActions: actions.isEmpty ? QuickAction.fallback : actions,
+            canEndSleep: dto.canEndSleep ?? false
+        ))
+    }
+
+    /// 위젯 기록 버튼 — 아기방에서 누른 것과 같이 지금 시각·기본값으로 기록한다.
+    /// 실패해도 위젯은 다음 갱신 때 서버 값으로 다시 그려진다.
+    static func quickRecord(action: String, childId: String) async {
+        guard let token = WidgetStore.token,
+              let base = WidgetStore.apiBase,
+              let url = URL(string: "\(base)/growth-records/widget-quick")
+        else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 15
+        let body: [String: Any] = [
+            "childId": childId,
+            "action": action,
+            "prefs": WidgetStore.quickPrefs,
+        ]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        _ = try? await URLSession.shared.data(for: req)
     }
 
     // 아이 목록만 조회 (잠금화면 구성형 위젯의 아이 선택지용)
@@ -232,26 +317,34 @@ struct Provider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<BabyEntry>) -> Void) {
         Task {
             let state = await WidgetAPI.fetchSummary()
-            let now = Date()
-            // 5분마다 갱신 요청(iOS가 예산 내에서 조정 — 실제 간격은 더 길 수 있음).
-            let next = Calendar.current.date(byAdding: .minute, value: 5, to: now)!
-            let timeline = Timeline(entries: [BabyEntry(date: now, state: state)], policy: .after(next))
-            completion(timeline)
+            completion(minuteTimeline(state))
         }
     }
 }
 
+/// 서버 값은 그대로 두고 1분마다 '~분 전'만 다시 그리는 항목을 한 시간치 만든다(네트워크 없음).
+/// 서버는 15분 뒤 다시 묻는다(iOS가 예산 내에서 조정 — 실제 간격은 더 길 수 있음).
+/// 기록 버튼·앱의 기록 저장은 그와 상관없이 바로 다시 그린다.
+private func minuteTimeline(_ state: EntryState) -> Timeline<BabyEntry> {
+    let now = Date()
+    let start = Calendar.current.dateInterval(of: .minute, for: now)?.start ?? now
+    let entries = [BabyEntry(date: now, state: state)] + (1...60).map { i in
+        BabyEntry(date: start.addingTimeInterval(Double(i) * 60), state: state)
+    }
+    let next = now.addingTimeInterval(15 * 60)
+    return Timeline(entries: entries, policy: .after(next))
+}
+
 // MARK: - Relative time (KO)
 
+// 앱 formatElapsed(useLastRecords.ts)와 같은 표기 — 일 단위로 묶지 않고 시간을 그대로 쌓는다
 private func agoText(_ date: Date?, now: Date) -> String {
     guard let date else { return "기록 없음" }
-    let s = max(0, Int(now.timeIntervalSince(date)))
-    let days = s / 86400
-    let hours = (s % 86400) / 3600
-    let mins = (s % 3600) / 60
-    if days > 0 { return "\(days)일 \(hours)시간 전" }
-    if hours > 0 { return "\(hours)시간 \(mins)분 전" }
-    return "\(mins)분 전"
+    let mins = max(0, Int(now.timeIntervalSince(date))) / 60
+    if mins < 1 { return "방금 전" }
+    if mins < 60 { return "\(mins)분 전" }
+    let h = mins / 60, m = mins % 60
+    return m == 0 ? "\(h)시간 전" : "\(h)시간 \(m)분 전"
 }
 
 // 앱(app/src/lib/childAge.ts)과 동일 규칙:
@@ -288,7 +381,8 @@ struct BabyRangWidgetEntryView: View {
 
     // 홈 위젯 값/라벨 폰트 — 작은 위젯은 긴 값("11시간 54분 전")도 잘리지 않게 작게,
     // 미디엄은 넓으니 크게. 세 행은 항상 같은 크기.
-    private var homeFontSize: CGFloat { family == .systemMedium ? 15 : 12 }
+    // 미디엄은 오른쪽에 기록 버튼이 들어가 요약 폭이 스몰과 비슷하다.
+    private var homeFontSize: CGFloat { family == .systemMedium ? 13 : 12 }
 
     @ViewBuilder
     var body: some View {
@@ -327,9 +421,9 @@ struct BabyRangWidgetEntryView: View {
                 Text(ddayText(s.birthDate, now: now))
                     .font(.caption2.weight(.semibold))
             }
-            lockRow("수유", agoText(s.lastFeedingAt, now: now))
             lockRow("수면", agoText(s.lastSleepAt, now: now))
-            lockRow("대변", agoText(s.lastDiaperAt, now: now))
+            lockRow("수유", agoText(s.lastFeedingAt, now: now))
+            lockRow("기저귀", agoText(s.lastDiaperAt, now: now))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
@@ -356,15 +450,76 @@ struct BabyRangWidgetEntryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: 홈 화면 — 심플 & 브랜드 컬러, 정중앙 로고 워터마크
+    // MARK: 홈 화면 — 미디엄은 왼쪽 요약 + 오른쪽 기록 버튼 2×2, 스몰은 요약만
+    @ViewBuilder
     private func content(_ s: BabySummary) -> some View {
+        if family == .systemMedium {
+            HStack(spacing: 12) {
+                summaryView(s)
+                quickGrid(s)
+                    .frame(width: 148)
+            }
+        } else {
+            summaryView(s)
+        }
+    }
+
+    // 기록 버튼 2×2 — 아기방 기록 버튼의 앞 네 개
+    private func quickGrid(_ s: BabySummary) -> some View {
+        let actions = Array(s.quickActions.prefix(4))
+        return Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+            ForEach(0..<2, id: \.self) { row in
+                GridRow {
+                    ForEach(0..<2, id: \.self) { col in
+                        let i = row * 2 + col
+                        if i < actions.count {
+                            quickButton(actions[i], s)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func quickButton(_ action: String, _ s: BabySummary) -> some View {
+        let label = action == "sleep" && s.canEndSleep ? "수면종료" : (QuickAction.label[action] ?? action)
+        return Button(intent: QuickRecordIntent(action: action, childId: s.childId)) {
+            VStack(spacing: 3) {
+                Image("act_\(action)")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 26, height: 26)
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.brand.opacity(0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.brand.opacity(0.18), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label) 기록")
+    }
+
+    // MARK: 요약 — 심플 & 브랜드 컬러, 정중앙 로고 워터마크
+    private func summaryView(_ s: BabySummary) -> some View {
         let now = entry.date
         return ZStack {
             // 정중앙 로고 워터마크 (아주 옅게 — 텍스트 가독성 유지)
             Image("WidgetLogo")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 116, height: 116)
+                .frame(width: family == .systemMedium ? 90 : 116, height: family == .systemMedium ? 90 : 116)
                 .opacity(0.20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
@@ -385,10 +540,11 @@ struct BabyRangWidgetEntryView: View {
                 }
                 Spacer(minLength: 10)
                 // 값 텍스트는 모두 동일 고정 크기(자동축소 없음)
+                // 아기방 화면과 같은 순서·이름
                 VStack(spacing: 10) {
-                    row("수유", agoText(s.lastFeedingAt, now: now))
                     row("수면", agoText(s.lastSleepAt, now: now))
-                    row("대변", agoText(s.lastDiaperAt, now: now))
+                    row("수유", agoText(s.lastFeedingAt, now: now))
+                    row("기저귀", agoText(s.lastDiaperAt, now: now))
                 }
                 // 아이가 여러 명이면 하단에 페이지 점 + 다음 버튼(탭)
                 if s.pageCount > 1 {
@@ -453,7 +609,7 @@ struct BabyRangWidget: Widget {
             }
         }
         .configurationDisplayName("베이비룸 요약")
-        .description("마지막 수유·수면·대변 시간을 보여줍니다. (아이 여러 명이면 탭으로 전환)")
+        .description("마지막 수면·수유·기저귀 시간을 보여주고, 중간 크기에서는 버튼으로 바로 기록합니다.")
         .supportedFamilies([.systemSmall, .systemMedium])   // 홈 화면 (탭 페이징)
     }
 }
@@ -476,9 +632,7 @@ struct LockProvider: AppIntentTimelineProvider {
 
     func timeline(for configuration: SelectChildIntent, in context: Context) async -> Timeline<BabyEntry> {
         let state = await WidgetAPI.fetchSummary(childIdOverride: configuration.child?.id)
-        let now = Date()
-        let next = Calendar.current.date(byAdding: .minute, value: 5, to: now)!
-        return Timeline(entries: [BabyEntry(date: now, state: state)], policy: .after(next))
+        return minuteTimeline(state)
     }
 }
 
@@ -496,7 +650,7 @@ struct BabyRangLockWidget: Widget {
             }
         }
         .configurationDisplayName("베이비룸 (잠금화면)")
-        .description("아이별 마지막 수유·수면·대변 시간. 위젯을 길게 눌러 아이를 선택하세요.")
+        .description("아이별 마지막 수면·수유·기저귀 시간. 위젯을 길게 눌러 아이를 선택하세요.")
         .supportedFamilies([.accessoryRectangular])
     }
 }

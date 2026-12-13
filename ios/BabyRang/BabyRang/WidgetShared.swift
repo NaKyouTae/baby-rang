@@ -20,6 +20,8 @@ enum WidgetShared {
 
     private static let kToken = "widget.token"
     private static let kApiBase = "widget.apiBase"
+    /// 위젯 기록 버튼이 서버로 같이 보내는 이 기기의 빠른 기록 기본값(JSON 그대로)
+    private static let kQuickPrefs = "widget.quickPrefs"
 
     static var token: String? {
         get { defaults.string(forKey: kToken) }
@@ -32,14 +34,19 @@ enum WidgetShared {
     }
 
     /// 웹 브릿지가 넘겨준 설정 저장 후 위젯 타임라인 갱신 요청.
-    static func save(token: String, apiBase: String) {
+    static func save(token: String, apiBase: String, quickPrefs: [String: Any]? = nil) {
         self.token = token
         self.apiBase = apiBase
+        if let quickPrefs,
+           let data = try? JSONSerialization.data(withJSONObject: quickPrefs) {
+            defaults.set(data, forKey: kQuickPrefs)
+        }
     }
 
     /// 로그아웃 시 위젯 데이터 제거.
     static func clear() {
         defaults.removeObject(forKey: kToken)
         defaults.removeObject(forKey: kApiBase)
+        defaults.removeObject(forKey: kQuickPrefs)
     }
 }

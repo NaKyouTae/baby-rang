@@ -166,11 +166,15 @@ struct WebView: UIViewRepresentable {
                     }
                 }
             } else if message.name == "saveWidgetData" {
-                // 웹이 { widgetToken, apiBaseUrl }을 넘겨줌 → App Group 저장 후 위젯 갱신
+                // 웹이 { widgetToken, apiBaseUrl, quickPrefs }을 넘겨줌 → App Group 저장 후 위젯 갱신
                 guard let body = message.body as? [String: Any],
                       let token = body["widgetToken"] as? String,
                       let apiBase = body["apiBaseUrl"] as? String else { return }
-                WidgetShared.save(token: token, apiBase: apiBase)
+                WidgetShared.save(
+                    token: token,
+                    apiBase: apiBase,
+                    quickPrefs: body["quickPrefs"] as? [String: Any]
+                )
                 WidgetCenter.shared.reloadAllTimelines()
             } else if message.name == "clearWidgetData" {
                 // 로그아웃 시 위젯 데이터 제거

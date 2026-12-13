@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  홈 화면 위젯(BabyRangWidgetProvider). 4×2 칸 — 왼쪽 요약, 오른쪽 기록 버튼 2×2.
+  서버 값 갱신은 위젯이 1분 알람으로 직접 하고, updatePeriodMillis 는 재부팅 뒤 등 알람이 없을 때를 위한 것이다.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_description"
+    android:initialLayout="@layout/widget_baby"
+    android:previewLayout="@layout/widget_baby"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="250dp"
+    android:minResizeHeight="110dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

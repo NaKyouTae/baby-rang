@@ -16,6 +16,7 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { GrowthRecordsService } from './growth-records.service';
+import type { QuickPrefs } from './widget-quick';
 
 const IMAGE_FILTER = (
   _req: unknown,
@@ -53,6 +54,15 @@ export class GrowthRecordsController {
   @Get('widget-summary')
   widgetSummary(@Req() req, @Query('childId') childId?: string) {
     return this.service.widgetSummary(req.user.id, childId);
+  }
+
+  /** 홈 화면 위젯의 기록 버튼 */
+  @Post('widget-quick')
+  widgetQuick(
+    @Req() req,
+    @Body() body: { childId?: string; action?: string; prefs?: QuickPrefs },
+  ) {
+    return this.service.widgetQuickRecord(req.user.id, body);
   }
 
   @Get('range')

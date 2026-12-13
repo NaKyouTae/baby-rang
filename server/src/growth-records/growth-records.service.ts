@@ -11,6 +11,12 @@ import { StorageService } from '../storage/storage.service';
 import { ChildrenService } from '../children/children.service';
 import { rewardRecord } from '../coins/coin-rewards';
 import { RealtimeService } from '../realtime/realtime.service';
+import {
+  QuickPrefs,
+  WIDGET_ACTION_TYPE,
+  quickRecordData,
+  widgetActions,
+} from './widget-quick';
 
 const ALLOWED_TYPES = new Set<GrowthRecordType>([
   'BREASTFEEDING',
@@ -157,7 +163,13 @@ export class GrowthRecordsService {
 
     // 요청된 아이가 접근 가능 목록에 있으면 그 아이, 아니면 첫 아이.
     const selected = (childId && all.find((c) => c.id === childId)) || all[0];
-    const summary = await this.childSummary(selected.id);
+    const [summary, user] = await Promise.all([
+      this.childSummary(selected.id),
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { recordMenu: true },
+      }),
+    ]);
 
     // birthDate는 @db.Date(UTC 정오 저장) — UTC 파트로 YYYY-MM-DD 추출.
     const b = selected.birthDate;
@@ -170,6 +182,40 @@ export class GrowthRecordsService {
       ...summary,
       // 전체 아이 목록(순서 고정) — 위젯 페이징용
       children: all.map((c) => ({ id: c.id, name: c.name })),
+      // 위젯 기록 버튼 — 아기방 기록 버튼 중 앞의 네 개
+      quickActions: widgetActions(user?.recordMenu),
+    };
+  }
+
+  /**
+   * 위젯 기록 버튼. 아기방에서 버튼을 누른 것과 같이 지금 시각·기본값으로 바로 기록한다.
+   * 수면은 진행 중인 수면이 있으면 그걸 끝낸다(create 의 빠른 기록 규칙).
+   * 저장 뒤의 요약을 같이 돌려줘 위젯이 다시 조회하지 않고 바로 그린다.
+   */
+  async widgetQuickRecord(
+    userId: string,
+    input: { childId?: string; action?: string; prefs?: QuickPrefs },
+  ) {
+    const type = input.action ? WIDGET_ACTION_TYPE[input.action] : undefined;
+    if (!input.childId || !type) {
+      throw new BadRequestException('childId 와 action 이 필요하다.');
+    }
+    const now = new Date();
+    const record = await this.create(
+      userId,
+      {
+        childId: input.childId,
+        type,
+        startAt: now.toISOString(),
+        data: JSON.stringify(quickRecordData(type, input.prefs ?? {}, now)),
+      },
+      [],
+      { quickRecord: true },
+    );
+    const ended = type === 'SLEEP' && record.endAt !== null;
+    return {
+      ended,
+      summary: await this.widgetSummary(userId, input.childId),
     };
   }
 

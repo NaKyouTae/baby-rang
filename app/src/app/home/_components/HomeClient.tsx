@@ -158,9 +158,12 @@ function saveMenuToServer(menu: ActionId[]) {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ recordMenu: menu }),
-  }).catch(() => {
-    /* 실패해도 이 기기에는 남아 있다. 다음에 바꿀 때 다시 올라간다. */
-  });
+  })
+    // 위젯 기록 버튼은 이 구성의 앞 네 개다 — 저장되면 위젯도 다시 그린다
+    .then((res) => res.ok && reloadNativeWidget())
+    .catch(() => {
+      /* 실패해도 이 기기에는 남아 있다. 다음에 바꿀 때 다시 올라간다. */
+    });
 }
 
 /** 벽지·바닥재. pixelArt 면 쿼터뷰 도트 무늬라 1:1 로 깐다(예전 저장값에는 없다). */

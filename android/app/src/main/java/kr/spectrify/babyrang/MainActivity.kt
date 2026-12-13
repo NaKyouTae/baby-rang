@@ -313,6 +313,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.webView.addJavascriptInterface(AndroidBridge(this), "Android")
+        binding.webView.addJavascriptInterface(WidgetBridge(applicationContext), "BabyRangWidget")
 
         MobileAds.initialize(this) {
             // 보석함을 열 때 바로 띄울 수 있게 미리 받아 둔다.

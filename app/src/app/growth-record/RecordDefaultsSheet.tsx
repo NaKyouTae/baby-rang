@@ -6,6 +6,7 @@ import DateTimeWheelModal from './DateTimeWheelModal';
 import { openNativeDateTimePicker } from '@/lib/nativeDateTimePicker';
 import { useAppOverlayLock } from '@/components/ads/appOverlay';
 import { PIXEL_FONT } from './pixelUi';
+import { syncWidget } from '@/lib/widgetBridge';
 import {
   BabyFoodUnit,
   DiaperKind,
@@ -108,6 +109,8 @@ export default function RecordDefaultsSheet({ mode, onClose, onSaved }: Props) {
     if (mode === 'babyfood') setBabyFoodDefaultUnit(unit);
     else if (mode === 'diaper') setDiaperDefaultKind(diaper);
     else if (mode === 'sleepNight') setSleepNightRange(range);
+    // 위젯 기록 버튼도 바뀐 기본값으로 기록하게 넘긴다
+    void syncWidget();
     onSaved?.();
     onClose();
   }

@@ -6,4 +6,5 @@
       디버그 빌드는 res/values 를 덮어쓰는 debug 소스셋에서 테스트 ID 로 교체된다.
     -->
     <string name="admob_app_id" translatable="false">ca-app-pub-6008464533427245~7265600089</string>
+    <string name="widget_description">마지막 수면·수유·기저귀 시간을 보고, 버튼으로 바로 기록합니다.</string>
 </resources>
