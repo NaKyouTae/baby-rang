@@ -80,6 +80,8 @@ class BabyRangWidgetProvider : AppWidgetProvider() {
 
     private fun quickAsync(context: Context, action: String, childId: String) {
         val pending = goAsync()
+        // 누른 버튼을 먼저 '기록 중…'으로 바꿔 눌린 게 바로 보이게 한다
+        render(context, null, pendingAction = action)
         Thread {
             try {
                 val ended = WidgetStore.quickRecord(context, action, childId)
@@ -190,8 +192,9 @@ class BabyRangWidgetProvider : AppWidgetProvider() {
 
         /**
          * 위젯을 그린다. state 가 null 이면 저장해 둔 요약으로 그린다(시간만 다시 계산).
+         * pendingAction 은 방금 눌러 저장 중인 버튼 — 이름 대신 '기록 중…'을 보여 준다.
          */
-        private fun render(context: Context, state: WidgetStore.Result?) {
+        private fun render(context: Context, state: WidgetStore.Result?, pendingAction: String? = null) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, BabyRangWidgetProvider::class.java))
             if (ids.isEmpty()) return
@@ -249,7 +252,11 @@ class BabyRangWidgetProvider : AppWidgetProvider() {
                 }
                 views.setViewVisibility(btn, View.VISIBLE)
                 views.setImageViewResource(icon, ICON.getValue(action))
-                val text = if (action == "sleep" && canEndSleep) "수면종료" else LABEL.getValue(action)
+                val text = when {
+                    action == pendingAction -> "기록 중…"
+                    action == "sleep" && canEndSleep -> "수면종료"
+                    else -> LABEL.getValue(action)
+                }
                 views.setTextViewText(label, text)
                 views.setContentDescription(btn, "$text 기록")
                 // 버튼마다 요청 코드를 달리해야 서로의 PendingIntent 를 덮어쓰지 않는다

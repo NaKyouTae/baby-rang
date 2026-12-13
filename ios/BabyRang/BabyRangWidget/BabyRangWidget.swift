@@ -39,6 +39,23 @@ private enum WidgetStore {
         get { defaults?.stringArray(forKey: "widget.childOrder") ?? [] }
         set { defaults?.set(newValue, forKey: "widget.childOrder") }
     }
+
+    /// 기록 버튼 응답에 실려 온 새 요약. 버튼을 누른 직후의 다시 그리기는 서버에 또 묻지 않고 이걸 쓴다.
+    static func saveQuickSummary(_ data: Data, childId: String) {
+        defaults?.set(data, forKey: "widget.quickSummary")
+        defaults?.set(childId, forKey: "widget.quickSummaryChild")
+        defaults?.set(Date().timeIntervalSince1970, forKey: "widget.quickSummaryAt")
+    }
+
+    /// 방금(20초 안) 받은 그 아이의 요약
+    static func freshQuickSummary(childId: String?) -> Data? {
+        guard let d = defaults,
+              let data = d.data(forKey: "widget.quickSummary"),
+              Date().timeIntervalSince1970 - d.double(forKey: "widget.quickSummaryAt") < 20
+        else { return nil }
+        if let childId, childId != d.string(forKey: "widget.quickSummaryChild") { return nil }
+        return data
+    }
 }
 
 // MARK: - 탭 시 다음 아이로 넘기는 App Intent (iOS 17+)
@@ -175,6 +192,11 @@ private enum WidgetAPI {
         else { return .loggedOut }
 
         let cid = childIdOverride ?? WidgetStore.selectedChildId
+        // 기록 버튼을 누른 직후면 그 응답의 요약으로 바로 그린다(서버를 두 번 다녀오지 않게)
+        if let data = WidgetStore.freshQuickSummary(childId: cid),
+           let dto = try? JSONDecoder().decode(SummaryDTO.self, from: data) {
+            return state(from: dto)
+        }
         if let cid {
             comps.queryItems = [URLQueryItem(name: "childId", value: cid)]
         }
@@ -240,7 +262,13 @@ private enum WidgetAPI {
             "prefs": WidgetStore.quickPrefs,
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        _ = try? await URLSession.shared.data(for: req)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let summary = obj["summary"],
+              let summaryData = try? JSONSerialization.data(withJSONObject: summary)
+        else { return }
+        WidgetStore.saveQuickSummary(summaryData, childId: childId)
     }
 
     // 아이 목록만 조회 (잠금화면 구성형 위젯의 아이 선택지용)
@@ -527,6 +555,7 @@ struct BabyRangWidgetEntryView: View {
                     .foregroundStyle(Color.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                    .invalidatableContent()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
@@ -630,6 +659,8 @@ struct BabyRangWidgetEntryView: View {
                 .monospacedDigit()
                 .foregroundStyle(Color.ink)
                 .lineLimit(1)
+                // 버튼을 누르면 새 값이 올 때까지 시스템이 '갱신 중'으로 흐리게 보여 준다
+                .invalidatableContent()
         }
     }
 }
@@ -725,6 +756,7 @@ struct LockButtonsView: View {
                 .font(.system(size: 10, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
+                .invalidatableContent()
         }
     }
 
@@ -739,6 +771,7 @@ struct LockButtonsView: View {
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .invalidatableContent()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
