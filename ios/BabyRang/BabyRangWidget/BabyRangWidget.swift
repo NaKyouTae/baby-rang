@@ -40,6 +40,15 @@ private enum WidgetStore {
         set { defaults?.set(newValue, forKey: "widget.childOrder") }
     }
 
+    /// 마지막으로 받은 아이 목록(id·이름). 잠금화면 위젯의 아이 고르기가 서버를 부르지 않고 바로 쓴다.
+    static var children: [(id: String, name: String)] {
+        get {
+            (defaults?.array(forKey: "widget.children") as? [[String: String]] ?? [])
+                .compactMap { d in d["id"].map { ($0, d["name"] ?? "아이") } }
+        }
+        set { defaults?.set(newValue.map { ["id": $0.id, "name": $0.name] }, forKey: "widget.children") }
+    }
+
     /// 기록 버튼 응답에 실려 온 새 요약. 버튼을 누른 직후의 다시 그리기는 서버에 또 묻지 않고 이걸 쓴다.
     static func saveQuickSummary(_ data: Data, childId: String) {
         defaults?.set(data, forKey: "widget.quickSummary")
@@ -217,6 +226,9 @@ private enum WidgetAPI {
         // 다음-아이 계산을 위해 순서 저장, 현재 아이의 페이지 인덱스 계산
         let order = (dto.children ?? []).map { $0.id }
         WidgetStore.childOrder = order
+        if let children = dto.children {
+            WidgetStore.children = children.map { (id: $0.id, name: $0.name) }
+        }
         let idx = order.firstIndex(of: dto.childId) ?? 0
         let actions = (dto.quickActions ?? []).filter { QuickAction.label[$0] != nil }
         return .summary(BabySummary(
@@ -280,6 +292,41 @@ private enum WidgetAPI {
         f.timeZone = TimeZone(identifier: "Asia/Seoul")
         return f.date(from: s)
     }
+}
+
+// MARK: - 잠금화면 위젯의 아이 고르기 (위젯마다 다른 아이를 볼 수 있다)
+
+struct ChildEntity: AppEntity {
+    let id: String
+    let name: String
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "아이"
+    static var defaultQuery = ChildQuery()
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+}
+
+/// 아이 목록은 위젯·앱이 받아 둔 것을 쓴다. 고르기 화면·타임라인이 네트워크를 기다리지 않게.
+/// 아직 받아 둔 게 없을 때만 서버에서 한 번 받는다.
+struct ChildQuery: EntityQuery {
+    private func all() async -> [ChildEntity] {
+        if WidgetStore.children.isEmpty { _ = await WidgetAPI.fetchSummary() }
+        return WidgetStore.children.map { ChildEntity(id: $0.id, name: $0.name) }
+    }
+    func entities(for identifiers: [String]) async throws -> [ChildEntity] {
+        let known = Dictionary(WidgetStore.children.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        // 목록에 없어도(아직 못 받음) 고른 값을 버리지 않는다 — 이름만 모를 뿐 기록은 그 아이 것으로 보인다
+        return identifiers.map { ChildEntity(id: $0, name: known[$0] ?? "아이") }
+    }
+    func suggestedEntities() async throws -> [ChildEntity] { await all() }
+    func defaultResult() async -> ChildEntity? { nil }   // 고르지 않으면 앱에서 보던 아이를 따른다
+}
+
+struct SelectChildIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "아이 선택"
+    static var description = IntentDescription("잠금화면 위젯에 보여 줄 아이를 고릅니다.")
+
+    @Parameter(title: "아이")
+    var child: ChildEntity?
 }
 
 // MARK: - Timeline Provider
@@ -559,6 +606,25 @@ struct BabyRangWidget: Widget {
 
 
 
+/// 잠금화면 — 위젯마다 고른 아이. 고르지 않았으면 홈 위젯과 같이 앱에서 보던 아이.
+struct LockProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> BabyEntry {
+        BabyEntry(date: Date(), state: .summary(BabySummary(
+            childName: "우리 아기", birthDate: Date(),
+            lastFeedingAt: Date().addingTimeInterval(-3600),
+            lastSleepAt: Date().addingTimeInterval(-1800),
+            lastDiaperAt: Date().addingTimeInterval(-7200))))
+    }
+
+    func snapshot(for configuration: SelectChildIntent, in context: Context) async -> BabyEntry {
+        BabyEntry(date: Date(), state: await WidgetAPI.fetchSummary(childIdOverride: configuration.child?.id))
+    }
+
+    func timeline(for configuration: SelectChildIntent, in context: Context) async -> Timeline<BabyEntry> {
+        minuteTimeline(await WidgetAPI.fetchSummary(childIdOverride: configuration.child?.id))
+    }
+}
+
 // MARK: - 잠금화면 위젯 — 이름·D+ 와 마지막 수면·수유·기저귀(버튼 없음)
 
 /// 경과 시간은 아기방과 같은 '몇 시간 몇 분 전' 표기다. 타임라인이 1분마다 항목을 갖고 있어 분 단위로 흐른다.
@@ -604,17 +670,17 @@ struct LockSummaryView: View {
     }
 }
 
-// 홈 위젯과 같은 Provider(StaticConfiguration)를 쓴다. 아이는 홈 위젯처럼 선택된 아이(다음 아이 탭)를 따른다.
+// 위젯을 길게 눌러 아이를 고른다 — 아이마다 하나씩 올려 둘 수 있다.
 struct BabyRangLockWidget: Widget {
     let kind = "BabyRangLockWidget"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: Provider()) { entry in
+        AppIntentConfiguration(kind: kind, intent: SelectChildIntent.self, provider: LockProvider()) { entry in
             LockSummaryView(entry: entry)
                 .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("베이비룸")
-        .description("마지막 수면·수유·기저귀 시간을 실시간으로 보여줍니다.")
+        .description("마지막 수면·수유·기저귀 시간을 보여줍니다. 길게 눌러 아이를 고를 수 있어요(아이마다 하나씩 올려 두세요).")
         .supportedFamilies([.accessoryRectangular])
     }
 }
